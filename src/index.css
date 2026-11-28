@@ -1,0 +1,124 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --luna-bg: #FAF9FC;
+    --luna-surface: #FFFFFF;
+    --luna-elevated: #F1EFF6;
+    --luna-border: #E4E1EE;
+    --luna-text: #17151F;
+    --luna-muted: #777386;
+    --luna-accent: #8057DC;
+    --luna-accent-soft: #B8A0FF;
+    --font-display: 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+    --font-sans: 'DM Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  .dark {
+    --luna-bg: #09090D;
+    --luna-surface: #111116;
+    --luna-elevated: #191922;
+    --luna-border: #292936;
+    --luna-text: #F7F6FA;
+    --luna-muted: #92909F;
+    --luna-accent: #9670F5;
+    --luna-accent-soft: #B8A0FF;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(146, 144, 159, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(150, 112, 245, 0.5);
+}
+
+/* Markdown & syntax highlighting polish */
+.luna-markdown p {
+  margin-bottom: 0.75rem;
+  line-height: 1.65;
+}
+.luna-markdown p:last-child {
+  margin-bottom: 0;
+}
+.luna-markdown h1, .luna-markdown h2, .luna-markdown h3 {
+  font-family: var(--font-display);
+  font-weight: 600;
+  margin-top: 1.25rem;
+  margin-bottom: 0.5rem;
+}
+.luna-markdown h1 { font-size: 1.35rem; }
+.luna-markdown h2 { font-size: 1.15rem; }
+.luna-markdown h3 { font-size: 1.02rem; }
+.luna-markdown ul, .luna-markdown ol {
+  margin-bottom: 0.75rem;
+  padding-inline-start: 1.4rem;
+}
+.luna-markdown ul { list-style-type: disc; }
+.luna-markdown ol { list-style-type: decimal; }
+.luna-markdown li { margin-bottom: 0.25rem; line-height: 1.6; }
+.luna-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85rem 0;
+  font-size: 0.875rem;
+}
+.luna-markdown th, .luna-markdown td {
+  border: 1px solid var(--luna-border);
+  padding: 0.5rem 0.75rem;
+  text-align: start;
+}
+.luna-markdown th {
+  background-color: var(--luna-elevated);
+  font-weight: 600;
+}
+.luna-markdown blockquote {
+  border-inline-start: 2px solid var(--luna-accent);
+  padding-inline-start: 0.9rem;
+  color: var(--luna-muted);
+  margin: 0.75rem 0;
+}
+.luna-markdown a {
+  color: var(--luna-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

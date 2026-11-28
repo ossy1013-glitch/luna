@@ -1,0 +1,291 @@
+import type {
+  DocumentSection,
+  DocumentSpec,
+  GeneratedChatFile,
+  LanguageCode,
+  PresentationSpec,
+  SlideSpec,
+} from '../types/luna';
+
+export function detectDirectFileIntent(text: string): 'pdf' | 'docx' | 'pptx' | null {
+  const normalized = text.trim().toLowerCase();
+  if (!normalized || normalized.length < 6) return null;
+
+  const isQuestionAboutFormat =
+    /^(what is|how does|why is|explain what|ما هو|ما هي|كيف يعمل)\b/i.test(normalized) &&
+    !/\b(create|generate|make|build|export|write|produce|draft|convert|save|انشئ|أنشئ|اعمل|اكتب|اصنع|حول|صدر|صمم)\b/i.test(
+      normalized,
+    );
+  if (isQuestionAboutFormat) return null;
+
+  const hasActionVerb =
+    /\b(create|generate|make|build|export|write|produce|draft|prepare|download|give me|convert|save|turn .* into)\b/i.test(
+      normalized,
+    ) ||
+    /(انشئ|أنشئ|اعمل|اكتب|اصنع|صمم|جهز|حول|صدر|ملف|تقرير|عرض)/i.test(normalized);
+
+  if (!hasActionVerb) return null;
+
+  if (
+    /\b(powerpoint|pptx|ppt|slide deck|slides|presentation)\b/i.test(normalized) ||
+    /(باوربوينت|بوربوينت|عرض تقديمي|شرائح)/i.test(normalized)
+  ) {
+    return 'pptx';
+  }
+  if (
+    /\b(word|docx|word doc|word document|ms word)\b/i.test(normalized) ||
+    /(وورد|ملف وورد|مستند وورد)/i.test(normalized)
+  ) {
+    return 'docx';
+  }
+  if (/\b(pdf)\b/i.test(normalized) || /(بي دي اف|pdf)/i.test(normalized)) {
+    return 'pdf';
+  }
+
+  return null;
+}
+
+export function triggerBase64Download(base64: string, mimeType: string, filename: string): void {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export async function generateDirectFile({
+  prompt,
+  format,
+  language,
+  contextText,
+  autoDownload = true,
+}: {
+  prompt: string;
+  format: 'pdf' | 'docx' | 'pptx';
+  language: LanguageCode;
+  contextText?: string;
+  autoDownload?: boolean;
+}): Promise<GeneratedChatFile> {
+  const res = await fetch('/api/direct/generate', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      prompt,
+      format,
+      language,
+      contextText,
+    }),
+  });
+  const data = await res.json().catch(() => ({} as Record<string, unknown>));
+  if (!res.ok) {
+    throw new Error((data.error as string) || `Failed to generate ${format.toUpperCase()} file.`);
+  }
+
+  const fileBase64 = String(data.fileBase64 || '');
+  const mimeType = String(data.mimeType || 'application/octet-stream');
+  const filename = String(data.filename || `luna-output.${format}`);
+  const sizeBytes = Number(data.sizeBytes || 0);
+
+  if (autoDownload && fileBase64) {
+    triggerBase64Download(fileBase64, mimeType, filename);
+  }
+
+  if (format === 'pptx') {
+    const pres = data.presentation as PresentationSpec;
+    return {
+      format: 'pptx',
+      filename,
+      title: pres?.title || prompt.slice(0, 80),
+      sizeBytes,
+      summary: `${pres?.slides?.length || 0} slides · ${pres?.theme || 'modern'} theme`,
+      presentationSpec: pres,
+    };
+  }
+
+  const doc = data.document as DocumentSpec;
+  return {
+    format,
+    filename,
+    title: doc?.title || prompt.slice(0, 80),
+    sizeBytes,
+    summary:
+      doc?.executiveSummary?.slice(0, 220) ||
+      `${doc?.sections?.length || 0} structured sections`,
+    documentSpec: doc,
+  };
+}
+
+export function markdownToDocumentSpec(
+  title: string,
+  markdown: string,
+  language: LanguageCode,
+): DocumentSpec {
+  const lines = markdown.replace(/\r/g, '').split('\n');
+  const sections: DocumentSection[] = [];
+  let currentHeading = 'Overview';
+  let currentBody: string[] = [];
+  let currentBullets: string[] = [];
+
+  const flush = () => {
+    const body = currentBody.join('\n').replace(/[*`]/g, '').trim();
+    if (body || currentBullets.length > 0) {
+      sections.push({
+        heading: currentHeading,
+        body: body || 'Key highlights:',
+        bullets: currentBullets.length > 0 ? currentBullets : undefined,
+      });
+    }
+    currentBody = [];
+    currentBullets = [];
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    const headingMatch = line.match(/^#{1,3}\s+(.+)/);
+    if (headingMatch) {
+      flush();
+      currentHeading = headingMatch[1].replace(/[*`]/g, '').trim();
+      continue;
+    }
+    const bulletMatch = line.match(/^[-*•]\s+(.+)/) || line.match(/^\d+\.\s+(.+)/);
+    if (bulletMatch) {
+      currentBullets.push(bulletMatch[1].replace(/[*`]/g, '').trim());
+    } else if (line) {
+      currentBody.push(line);
+    }
+  }
+  flush();
+
+  if (sections.length === 0) {
+    sections.push({
+      heading: 'Response',
+      body: markdown.replace(/[#*`]/g, '').trim() || 'Generated by LUNA AI.',
+    });
+  }
+
+  return {
+    title: title.slice(0, 90) || 'LUNA AI Document',
+    subtitle: 'Generated directly from LUNA AI Chat',
+    docType: 'AI Document',
+    language,
+    executiveSummary: sections[0]?.body?.slice(0, 320),
+    sections,
+  };
+}
+
+export function markdownToPresentationSpec(
+  title: string,
+  markdown: string,
+  language: LanguageCode,
+): PresentationSpec {
+  const doc = markdownToDocumentSpec(title, markdown, language);
+  const slides: SlideSpec[] = [
+    {
+      id: 'slide_cover',
+      layout: 'cover',
+      title: doc.title,
+      subtitle: doc.subtitle || 'Prepared with LUNA AI',
+    },
+    ...doc.sections.slice(0, 12).map((sec, idx) => {
+      const points =
+        sec.bullets && sec.bullets.length > 0
+          ? sec.bullets.slice(0, 6)
+          : sec.body
+              .split(/(?<=[.!?])\s+/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+              .slice(0, 5);
+      return {
+        id: `slide_${idx + 1}`,
+        layout: (idx === doc.sections.length - 1 ? 'conclusion' : 'agenda') as SlideSpec['layout'],
+        title: sec.heading,
+        bullets: points.length > 0 ? points : [sec.body.slice(0, 180)],
+        speakerNotes: sec.body.slice(0, 400),
+      };
+    }),
+  ];
+
+  return {
+    title: doc.title,
+    subtitle: 'Exported from LUNA AI Chat',
+    theme: 'modern',
+    language,
+    slides,
+  };
+}
+
+export async function exportExistingChatFile(file: GeneratedChatFile): Promise<void> {
+  if (file.format === 'pptx' && file.presentationSpec) {
+    const res = await fetch('/api/presentations/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format: 'pptx', presentation: file.presentationSpec }),
+    });
+    if (!res.ok) throw new Error('Failed to export PowerPoint file.');
+    triggerBlobDownload(await res.blob(), file.filename);
+    return;
+  }
+
+  if (file.documentSpec) {
+    const res = await fetch('/api/documents/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format: file.format, document: file.documentSpec }),
+    });
+    if (!res.ok) throw new Error(`Failed to export ${file.format.toUpperCase()} file.`);
+    triggerBlobDownload(await res.blob(), file.filename);
+  }
+}
+
+export async function exportMarkdownMessageDirectly(
+  format: 'pdf' | 'docx' | 'pptx',
+  title: string,
+  markdown: string,
+  language: LanguageCode,
+): Promise<void> {
+  const cleanTitle = title.replace(/[#*`]/g, '').trim().slice(0, 60) || 'LUNA AI Output';
+  const slug =
+    cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) ||
+    'luna-ai';
+
+  if (format === 'pptx') {
+    const presentation = markdownToPresentationSpec(cleanTitle, markdown, language);
+    const res = await fetch('/api/presentations/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format: 'pptx', presentation }),
+    });
+    if (!res.ok) throw new Error('PPTX export failed.');
+    triggerBlobDownload(await res.blob(), `${slug}.pptx`);
+    return;
+  }
+
+  const document = markdownToDocumentSpec(cleanTitle, markdown, language);
+  const res = await fetch('/api/documents/export', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ format, document }),
+  });
+  if (!res.ok) throw new Error(`${format.toUpperCase()} export failed.`);
+  triggerBlobDownload(await res.blob(), `${slug}.${format}`);
+}

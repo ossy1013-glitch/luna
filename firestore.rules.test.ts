@@ -1,0 +1,112 @@
+/**
+ * Payload-First Security TDD specification for LUNA AI Firestore rules.
+ * Designed for verification against @firebase/rules-unit-testing when an emulator is present.
+ */
+
+export const DIRTY_DOZEN_PAYLOADS = [
+  {
+    id: 'DD-01-UNAUTHENTICATED-CREATE',
+    path: 'conversations/conv_1',
+    auth: null,
+    payload: {
+      id: 'conv_1',
+      userId: 'anon',
+      title: 'Test',
+      mode: 'chat',
+      model: 'gemini-4-hydrogen',
+      language: 'en',
+      pinned: false,
+      messageCount: 0,
+      lastMessagePreview: '',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-02-UNVERIFIED-ADMIN-EMAIL-SPOOF',
+    path: 'users/spoof_uid',
+    auth: { uid: 'spoof_uid', email: 'nity.sama@gmail.com', email_verified: false },
+    payload: { uid: 'spoof_uid', email: 'nity.sama@gmail.com', displayName: 'Spoofer', role: 'user' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-03-SELF-ASSIGNED-ADMIN-ROLE',
+    path: 'users/attacker_uid',
+    auth: { uid: 'attacker_uid', email: 'attacker@example.com', email_verified: true },
+    payload: { uid: 'attacker_uid', email: 'attacker@example.com', displayName: 'Attacker', role: 'admin' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-04-ROLE-ESCALATION-UPDATE',
+    path: 'users/user_1',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: { role: 'admin' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-05-SHADOW-GHOST-FIELD',
+    path: 'conversations/conv_ghost',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: {
+      id: 'conv_ghost',
+      userId: 'user_1',
+      title: 'Normal',
+      mode: 'chat',
+      model: 'gemini-4-hydrogen',
+      language: 'en',
+      pinned: false,
+      messageCount: 0,
+      lastMessagePreview: '',
+      shadowAdminOverride: true,
+    },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-06-CROSS-TENANT-USERID-SPOOF',
+    path: 'conversations/conv_spoof',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: { id: 'conv_spoof', userId: 'victim_uid', title: 'Spoofed' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-07-PII-CROSS-USER-READ',
+    path: 'users/victim_uid',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: null,
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-08-BLIND-COLLECTION-LIST',
+    path: 'conversations',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: null,
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-09-PATH-VARIABLE-POISONING',
+    path: 'projects/bad$id_poison',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: { id: 'bad$id_poison', userId: 'user_1', name: 'Poison' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-10-ORPHANED-PROJECT-FILE',
+    path: 'projects/nonexistent_proj/files/file_1',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: { id: 'file_1', projectId: 'nonexistent_proj', userId: 'user_1', path: 'index.ts' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-11-FORGED-TIMESTAMP',
+    path: 'artifacts/art_1',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: { id: 'art_1', userId: 'user_1', createdAt: '1999-01-01T00:00:00Z' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'DD-12-TERMINAL-PLAN-MUTATION',
+    path: 'plans/plan_completed',
+    auth: { uid: 'user_1', email: 'user1@example.com', email_verified: true },
+    payload: { status: 'draft' },
+    expected: 'PERMISSION_DENIED',
+  },
+] as const;

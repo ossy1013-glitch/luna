@@ -1,0 +1,6 @@
+{
+  "name": "LUNA AI",
+  "description": "Intelligence Without Limits — Unified AI operating platform for conversational reasoning, deep research, planning, autonomous coding, document & presentation generation, image studio, and voice.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

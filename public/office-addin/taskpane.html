@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LUNA AI for PowerPoint</title>
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js" type="text/javascript"></script>
+  <style>
+    :root {
+      --bg: #09090D;
+      --surface: #111116;
+      --elevated: #191922;
+      --border: #292936;
+      --text: #F7F6FA;
+      --muted: #92909F;
+      --accent: #9670F5;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px;
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 14px;
+    }
+    .brand h1 { font-size: 15px; font-weight: 600; }
+    .brand p { font-size: 11px; color: var(--muted); }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+      margin-bottom: 12px;
+    }
+    label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    textarea, select, input {
+      width: 100%;
+      background: var(--elevated);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12.5px;
+      font-family: inherit;
+      margin-bottom: 10px;
+    }
+    button {
+      width: 100%;
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      margin-bottom: 6px;
+    }
+    button.secondary {
+      background: var(--elevated);
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    #status {
+      font-size: 12px;
+      color: var(--muted);
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="brand">
+    <svg width="28" height="28" viewBox="0 0 64 64" fill="none">
+      <rect width="64" height="64" rx="14" fill="#191922"/>
+      <path d="M37.5 14C26.7304 14 18 22.7304 18 33.5C18 44.2696 26.7304 53 37.5 53C41.89 53 45.94 51.547 49.198 49.097C46.512 49.946 43.652 50.4 40.685 50.4C29.476 50.4 20.39 41.314 20.39 30.105C20.39 22.97 24.072 16.697 29.639 13.076C32.111 13.68 34.765 14 37.5 14Z" fill="#9670F5"/>
+      <path d="M29 21V42H44" stroke="#F7F6FA" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+    </svg>
+    <div>
+      <h1>LUNA AI</h1>
+      <p>PowerPoint Copilot Sidebar</p>
+    </div>
+  </div>
+
+  <div class="card">
+    <label for="topic">Generate Slides Directly in Presentation</label>
+    <textarea id="topic" rows="3" placeholder="e.g. Create a 10-slide presentation about Artificial Intelligence for executives"></textarea>
+    <label for="slideCount">Slide Count</label>
+    <select id="slideCount">
+      <option value="5">5 Slides</option>
+      <option value="8" selected>8 Slides</option>
+      <option value="12">12 Slides</option>
+      <option value="15">15 Slides</option>
+    </select>
+    <button id="btnGenerateDeck">Insert Planned Slides into Deck</button>
+  </div>
+
+  <div class="card">
+    <label>Selected Slide & Text Actions</label>
+    <button id="btnRewrite" class="secondary">Rewrite Selected Text Professionally</button>
+    <button id="btnNotes" class="secondary">Generate Speaker Notes for Current Slide</button>
+  </div>
+
+  <div id="status">Connecting to PowerPoint host...</div>
+
+  <script src="/office-addin/taskpane.js"></script>
+</body>
+</html>

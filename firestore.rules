@@ -1,0 +1,373 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'nity.sama@gmail.com'
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidPreferences(prefs) {
+      return prefs is map &&
+        prefs.keys().hasAll(['theme', 'language', 'defaultModel', 'responseStyle', 'voiceName', 'voiceSpeed', 'notificationsEnabled']) &&
+        prefs.keys().hasOnly(['theme', 'language', 'defaultModel', 'responseStyle', 'voiceName', 'voiceSpeed', 'notificationsEnabled']) &&
+        prefs.theme in ['dark', 'light', 'system'] &&
+        prefs.language is string && prefs.language.size() >= 2 && prefs.language.size() <= 16 &&
+        prefs.defaultModel is string && prefs.defaultModel.size() >= 1 && prefs.defaultModel.size() <= 64 &&
+        prefs.responseStyle in ['balanced', 'concise', 'detailed', 'technical'] &&
+        prefs.voiceName is string && prefs.voiceName.size() >= 1 && prefs.voiceName.size() <= 32 &&
+        prefs.voiceSpeed is number && prefs.voiceSpeed >= 0.5 && prefs.voiceSpeed <= 2.0 &&
+        prefs.notificationsEnabled is bool;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'preferences', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'preferences', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 256 &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1024)) &&
+        data.role in ['user', 'admin'] &&
+        isValidPreferences(data.preferences) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 256 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidConversation(data, conversationId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'mode', 'model', 'language', 'pinned', 'messageCount', 'lastMessagePreview', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'title', 'mode', 'model', 'language', 'pinned', 'messageCount', 'lastMessagePreview', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == conversationId &&
+        isValidId(data.userId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.mode in ['chat', 'research', 'planning', 'coding', 'documents', 'presentations', 'images', 'files'] &&
+        data.model is string && data.model.size() >= 1 && data.model.size() <= 64 &&
+        data.language is string && data.language.size() >= 2 && data.language.size() <= 16 &&
+        data.pinned is bool &&
+        data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 100000 &&
+        data.lastMessagePreview is string && data.lastMessagePreview.size() <= 300 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, conversationId, messageId) {
+      return data.keys().hasAll(['id', 'conversationId', 'userId', 'role', 'content', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'conversationId', 'userId', 'role', 'content', 'reasoningSummary', 'model', 'parentMessageId', 'citations', 'attachments', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.id == messageId &&
+        isValidId(data.conversationId) &&
+        data.conversationId == conversationId &&
+        isValidId(data.userId) &&
+        data.role in ['user', 'assistant', 'system'] &&
+        data.content is string && data.content.size() <= 100000 &&
+        (!('reasoningSummary' in data) || (data.reasoningSummary is string && data.reasoningSummary.size() <= 8000)) &&
+        (!('model' in data) || (data.model is string && data.model.size() <= 64)) &&
+        (!('parentMessageId' in data) || (data.parentMessageId is string && data.parentMessageId.size() <= 128)) &&
+        (!('citations' in data) || (data.citations is list && data.citations.size() <= 30 && (data.citations.size() == 0 || data.citations[0] is map))) &&
+        (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 10 && (data.attachments.size() == 0 || data.attachments[0] is map))) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCodingProject(data, projectId) {
+      return data.keys().hasAll(['id', 'userId', 'name', 'description', 'framework', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'name', 'description', 'framework', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == projectId &&
+        isValidId(data.userId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        data.description is string && data.description.size() <= 1000 &&
+        data.framework is string && data.framework.size() >= 1 && data.framework.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProjectFile(data, projectId, fileId) {
+      return data.keys().hasAll(['id', 'projectId', 'userId', 'path', 'language', 'content', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'projectId', 'userId', 'path', 'language', 'content', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == fileId &&
+        isValidId(data.projectId) &&
+        data.projectId == projectId &&
+        isValidId(data.userId) &&
+        data.path is string && data.path.size() >= 1 && data.path.size() <= 300 &&
+        data.language is string && data.language.size() >= 1 && data.language.size() <= 40 &&
+        data.content is string && data.content.size() <= 200000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidArtifact(data, artifactId) {
+      return data.keys().hasAll(['id', 'userId', 'type', 'title', 'summary', 'metadata', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'type', 'title', 'summary', 'metadata', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == artifactId &&
+        isValidId(data.userId) &&
+        data.type in ['pdf', 'docx', 'xlsx', 'pptx', 'research', 'image'] &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.summary is string && data.summary.size() <= 2000 &&
+        data.metadata is map &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidExecutionPlan(data, planId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'objective', 'status', 'tasks', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'title', 'objective', 'status', 'tasks', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.id == planId &&
+        isValidId(data.userId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
+        data.objective is string && data.objective.size() >= 1 && data.objective.size() <= 2000 &&
+        data.status in ['draft', 'approved', 'executing', 'completed', 'failed'] &&
+        data.tasks is list && data.tasks.size() <= 25 && (data.tasks.size() == 0 || data.tasks[0] is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Health check document (read-only)
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // Users collection (Strict PII isolation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().role == 'user' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'preferences', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Admins collection (Admin-only management)
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isAdmin() && isValidAdminRecord(incoming(), userId) && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // Conversations collection
+    match /conversations/{conversationId} {
+      allow get: if isValidId(conversationId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(conversationId) &&
+        isVerifiedUser() &&
+        isValidConversation(incoming(), conversationId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(conversationId) &&
+        isVerifiedUser() &&
+        isValidConversation(incoming(), conversationId) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'mode', 'model', 'language', 'pinned', 'messageCount', 'lastMessagePreview', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(conversationId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+
+      // Messages subcollection (Master Gate checks parent conversation)
+      match /messages/{messageId} {
+        allow get: if isValidId(conversationId) && isValidId(messageId) && isVerifiedUser() && (
+          get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == request.auth.uid || isAdmin()
+        );
+        allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+        allow create: if isValidId(conversationId) && isValidId(messageId) &&
+          isVerifiedUser() &&
+          isValidChatMessage(incoming(), conversationId, messageId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          existsAfter(/databases/$(database)/documents/conversations/$(conversationId)) &&
+          getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == request.auth.uid;
+        allow update: if isValidId(conversationId) && isValidId(messageId) &&
+          isVerifiedUser() &&
+          isValidChatMessage(incoming(), conversationId, messageId) &&
+          incoming().id == existing().id &&
+          incoming().conversationId == existing().conversationId &&
+          incoming().userId == existing().userId &&
+          incoming().createdAt == existing().createdAt && (
+            isAdmin() || (
+              existing().userId == request.auth.uid &&
+              get(/databases/$(database)/documents/conversations/$(conversationId)).data.userId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['content', 'reasoningSummary', 'citations'])
+            )
+          );
+        allow delete: if isValidId(conversationId) && isValidId(messageId) && isVerifiedUser() && (
+          existing().userId == request.auth.uid || isAdmin()
+        );
+      }
+    }
+
+    // Coding Projects collection
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(projectId) &&
+        isVerifiedUser() &&
+        isValidCodingProject(incoming(), projectId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(projectId) &&
+        isVerifiedUser() &&
+        isValidCodingProject(incoming(), projectId) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'framework', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(projectId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+
+      // Project Files subcollection (Master Gate checks parent project)
+      match /files/{fileId} {
+        allow get: if isValidId(projectId) && isValidId(fileId) && isVerifiedUser() && (
+          get(/databases/$(database)/documents/projects/$(projectId)).data.userId == request.auth.uid || isAdmin()
+        );
+        allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+        allow create: if isValidId(projectId) && isValidId(fileId) &&
+          isVerifiedUser() &&
+          isValidProjectFile(incoming(), projectId, fileId) &&
+          incoming().userId == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          existsAfter(/databases/$(database)/documents/projects/$(projectId)) &&
+          getAfter(/databases/$(database)/documents/projects/$(projectId)).data.userId == request.auth.uid;
+        allow update: if isValidId(projectId) && isValidId(fileId) &&
+          isVerifiedUser() &&
+          isValidProjectFile(incoming(), projectId, fileId) &&
+          incoming().id == existing().id &&
+          incoming().projectId == existing().projectId &&
+          incoming().userId == existing().userId &&
+          incoming().updatedAt == request.time && (
+            isAdmin() || (
+              existing().userId == request.auth.uid &&
+              get(/databases/$(database)/documents/projects/$(projectId)).data.userId == request.auth.uid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['path', 'language', 'content', 'updatedAt'])
+            )
+          );
+        allow delete: if isValidId(projectId) && isValidId(fileId) && isVerifiedUser() && (
+          existing().userId == request.auth.uid || isAdmin()
+        );
+      }
+    }
+
+    // Generated Artifacts collection
+    match /artifacts/{artifactId} {
+      allow get: if isValidId(artifactId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(artifactId) &&
+        isVerifiedUser() &&
+        isValidArtifact(incoming(), artifactId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(artifactId) &&
+        isVerifiedUser() &&
+        isValidArtifact(incoming(), artifactId) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'metadata', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(artifactId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // Execution Plans collection (with terminal state locking)
+    match /plans/{planId} {
+      allow get: if isValidId(planId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(planId) &&
+        isVerifiedUser() &&
+        isValidExecutionPlan(incoming(), planId) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(planId) &&
+        isVerifiedUser() &&
+        isValidExecutionPlan(incoming(), planId) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().userId == request.auth.uid &&
+            existing().status != 'completed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'objective', 'status', 'tasks', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(planId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+    }
+  }
+}
