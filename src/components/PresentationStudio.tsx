@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
+  CheckCircle2,
   Download,
   ExternalLink,
   Layers,
@@ -10,8 +11,21 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-import { makeSafeId, saveArtifactRecord } from '../lib/firebase';
-import { triggerBlobDownload } from '../lib/exportHelper';
+import {
+  connectGoogleSlides,
+  getGoogleAccessToken,
+  hasGoogleSlidesAccess,
+  makeSafeId,
+  saveArtifactRecord,
+  subscribeGoogleTokenStatus,
+} from '../lib/firebase';
+import {
+  createGoogleSlidesAndExportPptx,
+  downloadGoogleSlidesPptx,
+  triggerBase64Download,
+  triggerBlobDownload,
+} from '../lib/exportHelper';
+import { GoogleSignInButton } from './GoogleSignInButton';
 import type { GeneratedArtifact, LanguageCode, PresentationSpec, SlideSpec } from '../types/luna';
 
 interface PresentationStudioProps {
@@ -52,7 +66,17 @@ export function PresentationStudio({
   const [exporting, setExporting] = useState(false);
   const [regeneratingIdx, setRegeneratingIdx] = useState<number | null>(null);
   const [showAddinModal, setShowAddinModal] = useState(false);
+  const [confirmRepushOpen, setConfirmRepushOpen] = useState(false);
+  const [googleConnected, setGoogleConnected] = useState(() => hasGoogleSlidesAccess());
+  const [connectingGoogle, setConnectingGoogle] = useState(false);
+  const [pushingSlides, setPushingSlides] = useState(false);
+  const [statusNote, setStatusNote] = useState('');
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    setGoogleConnected(hasGoogleSlidesAccess());
+    return subscribeGoogleTokenStatus((connected) => setGoogleConnected(connected));
+  }, []);
 
   useEffect(() => {
     if (initialDeck) {
@@ -64,10 +88,64 @@ export function PresentationStudio({
 
   const deckHistory = artifacts.filter((a) => a.type === 'pptx');
 
+  const handleConnectGoogle = async () => {
+    setError('');
+    setConnectingGoogle(true);
+    try {
+      await connectGoogleSlides();
+      setGoogleConnected(true);
+      setStatusNote('Google Slides connected. New presentations will generate directly in Google Slides.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to connect Google Slides.');
+    } finally {
+      setConnectingGoogle(false);
+    }
+  };
+
+  const pushDeckToGoogleSlides = async (
+    targetDeck: PresentationSpec,
+    shouldDownload: boolean,
+  ): Promise<PresentationSpec> => {
+    let token = getGoogleAccessToken();
+    if (!token) {
+      token = await connectGoogleSlides();
+      setGoogleConnected(true);
+    }
+    const slidesRes = await createGoogleSlidesAndExportPptx(targetDeck, token);
+    const updated: PresentationSpec = {
+      ...targetDeck,
+      googlePresentationId: slidesRes.presentationId,
+      googleSlidesUrl: slidesRes.googleSlidesUrl,
+    };
+    setDeck(updated);
+    if (shouldDownload && slidesRes.fileBase64) {
+      triggerBase64Download(slidesRes.fileBase64, slidesRes.mimeType, slidesRes.filename);
+    }
+    setStatusNote('Presentation created in Google Slides.');
+    return updated;
+  };
+
   const exportDeckBinary = async (targetDeck: PresentationSpec, format: 'pptx' | 'pdf') => {
     setExporting(true);
     setError('');
     try {
+      const token = getGoogleAccessToken();
+      if (format === 'pptx' && token) {
+        if (targetDeck.googlePresentationId) {
+          try {
+            const slug =
+              (targetDeck.title || 'luna-deck').toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 40) ||
+              'luna-deck';
+            await downloadGoogleSlidesPptx(targetDeck.googlePresentationId, `${slug}.pptx`, token);
+            return;
+          } catch {
+            // Fall through to creating fresh or local export if needed
+          }
+        }
+        await pushDeckToGoogleSlides(targetDeck, true);
+        return;
+      }
+
       const res = await fetch('/api/presentations/export', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -92,6 +170,7 @@ export function PresentationStudio({
   const handlePlanDeck = async () => {
     if (!topic.trim() || planning) return;
     setError('');
+    setStatusNote('');
     setPlanning(true);
     try {
       const res = await fetch('/api/presentations/plan', {
@@ -102,11 +181,24 @@ export function PresentationStudio({
       const data = await res.json().catch(() => ({} as Record<string, unknown>));
       if (!res.ok) throw new Error((data.error as string) || 'Failed to plan presentation.');
 
-      const generated = data.presentation as PresentationSpec;
+      let generated = data.presentation as PresentationSpec;
       setDeck(generated);
       setSelectedSlideIdx(0);
 
-      if (autoDownload) {
+      if (getGoogleAccessToken()) {
+        try {
+          generated = await pushDeckToGoogleSlides(generated, autoDownload);
+        } catch (slidesErr) {
+          setError(
+            slidesErr instanceof Error
+              ? `${slidesErr.message} Falling back to direct .PPTX download.`
+              : 'Google Slides creation failed; using local .PPTX export.',
+          );
+          if (autoDownload) {
+            await exportDeckBinary(generated, 'pptx');
+          }
+        }
+      } else if (autoDownload) {
         await exportDeckBinary(generated, 'pptx');
       }
 
@@ -116,7 +208,7 @@ export function PresentationStudio({
             id: makeSafeId('deck'),
             type: 'pptx',
             title: generated.title || topic.slice(0, 80),
-            summary: `${(generated.slides || []).length} slides · ${theme}`,
+            summary: `${(generated.slides || []).length} slides · ${theme}${generated.googleSlidesUrl ? ' · Google Slides' : ''}`,
             metadata: { presentation: generated },
           },
           uid,
@@ -132,6 +224,23 @@ export function PresentationStudio({
   const handleExport = async (format: 'pptx' | 'pdf') => {
     if (!deck) return;
     await exportDeckBinary(deck, format);
+  };
+
+  const handleCreateInGoogleSlides = async () => {
+    if (!deck) return;
+    if (deck.googleSlidesUrl) {
+      setConfirmRepushOpen(true);
+      return;
+    }
+    setPushingSlides(true);
+    setError('');
+    try {
+      await pushDeckToGoogleSlides(deck, false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create presentation in Google Slides.');
+    } finally {
+      setPushingSlides(false);
+    }
   };
 
   const handleRegenerateSlide = async (idx: number) => {
@@ -185,18 +294,48 @@ export function PresentationStudio({
               Presentation Studio
             </h1>
             <p className="text-sm text-[#777386] dark:text-[#92909F]">
-              Claude-style slide planning, multi-layout visual editing, real PowerPoint .PPTX export, and direct Office Add-in integration.
+              Build live Google Slides decks with verified web facts, edit layouts visually, and export .PPTX files directly from Google Slides.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowAddinModal(true)}
-            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#8057DC] dark:border-[#9670F5] text-xs font-semibold text-[#8057DC] dark:text-[#B8A0FF] hover:bg-[#8057DC]/10 transition-colors"
-          >
-            <ExternalLink className="w-3.5 h-3.5" />
-            <span>PowerPoint Direct Add-in (Office.js)</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            {googleConnected ? (
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-medium">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Google Slides Connected</span>
+              </div>
+            ) : (
+              <GoogleSignInButton
+                onClick={handleConnectGoogle}
+                disabled={connectingGoogle}
+                compact
+              />
+            )}
+            <button
+              type="button"
+              onClick={() => setShowAddinModal(true)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#8057DC] dark:border-[#9670F5] text-xs font-semibold text-[#8057DC] dark:text-[#B8A0FF] hover:bg-[#8057DC]/10 transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>PowerPoint Add-in</span>
+            </button>
+          </div>
         </div>
+
+        {!googleConnected && (
+          <div className="rounded-2xl border border-[#8057DC]/30 dark:border-[#9670F5]/35 bg-white dark:bg-[#111116] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-[#777386] dark:text-[#C5C3D1]">
+              <span className="font-semibold text-[#17151F] dark:text-[#F7F6FA]">
+                Google Slides Engine:
+              </span>{' '}
+              Sign in with Google to generate presentations directly in your Google Slides account and export .PPTX from Google Drive.
+            </div>
+            <GoogleSignInButton
+              onClick={handleConnectGoogle}
+              disabled={connectingGoogle}
+              compact
+            />
+          </div>
+        )}
 
         {/* Planning Form */}
         <div className="rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-5 space-y-4">
@@ -298,6 +437,11 @@ export function PresentationStudio({
               </button>
             </div>
           </div>
+          {statusNote && (
+            <p className="text-xs text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-3">
+              {statusNote}
+            </p>
+          )}
           {error && (
             <p className="text-xs text-red-500 bg-red-500/10 border border-red-500/20 rounded-xl p-3">
               {error}
@@ -412,7 +556,33 @@ export function PresentationStudio({
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {deck.googleSlidesUrl && (
+                      <a
+                        href={deck.googleSlidesUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-semibold hover:bg-emerald-500/15 transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open in Google Slides</span>
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleCreateInGoogleSlides}
+                      disabled={pushingSlides || exporting}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#8057DC] dark:border-[#9670F5] text-xs font-semibold text-[#8057DC] dark:text-[#B8A0FF] hover:bg-[#8057DC]/10 disabled:opacity-50"
+                    >
+                      {pushingSlides ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Layers className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {deck.googleSlidesUrl ? 'Update in Google Slides' : 'Generate in Google Slides'}
+                      </span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleExport('pdf')}
@@ -425,11 +595,11 @@ export function PresentationStudio({
                     <button
                       type="button"
                       onClick={() => handleExport('pptx')}
-                      disabled={exporting}
+                      disabled={exporting || pushingSlides}
                       className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-[#8057DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90"
                     >
                       {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                      <span>Export .PPTX</span>
+                      <span>{googleConnected ? 'Download .PPTX (Google Slides)' : 'Export .PPTX'}</span>
                     </button>
                   </div>
                 </div>
@@ -661,6 +831,51 @@ export function PresentationStudio({
                 <Download className="w-3.5 h-3.5" />
                 <span>Download manifest.xml</span>
               </a>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation Dialog before creating an updated Google Slides copy */}
+      {confirmRepushOpen && deck && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-6 space-y-4 shadow-2xl">
+            <h2 className="font-display text-lg font-semibold text-[#17151F] dark:text-[#F7F6FA]">
+              Create Updated Google Slides Deck?
+            </h2>
+            <p className="text-sm text-[#777386] dark:text-[#92909F]">
+              This presentation already has a linked Google Slides deck. Confirm to generate a new Google Slides presentation containing your latest slide edits (your earlier file will stay untouched).
+            </p>
+            <div className="flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setConfirmRepushOpen(false)}
+                className="px-4 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setConfirmRepushOpen(false);
+                  setPushingSlides(true);
+                  setError('');
+                  try {
+                    await pushDeckToGoogleSlides(deck, false);
+                  } catch (err) {
+                    setError(
+                      err instanceof Error
+                        ? err.message
+                        : 'Failed to create presentation in Google Slides.',
+                    );
+                  } finally {
+                    setPushingSlides(false);
+                  }
+                }}
+                className="px-4 py-2 rounded-xl bg-[#8057DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90"
+              >
+                Create in Google Slides
+              </button>
             </div>
           </div>
         </div>

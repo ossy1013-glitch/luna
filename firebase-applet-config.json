@@ -1,12 +1,11 @@
 {
-  "projectId": "mesmerizing-cab-98f9p",
-  "appId": "1:206371178326:web:3ee1c554af5c4b7ff5f8f7",
-  "apiKey": "AIzaSyCfX279rc_pElCsirBjma6xTPucjI-3LXM",
-  "authDomain": "mesmerizing-cab-98f9p.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-31b46fe0-eea5-45b3-a965-f85c60118d12",
-  "storageBucket": "mesmerizing-cab-98f9p.firebasestorage.app",
-  "messagingSenderId": "206371178326",
+  "projectId": "gen-lang-client-0314476476",
+  "appId": "1:907137608035:web:c420e4ca20e147ae110b56",
+  "apiKey": "AIzaSyBohd11T4ohdQwScSx3zbSeximlH8s2d2E",
+  "authDomain": "gen-lang-client-0314476476.firebaseapp.com",
+  "storageBucket": "gen-lang-client-0314476476.firebasestorage.app",
+  "messagingSenderId": "907137608035",
   "measurementId": "",
-  "oAuthClientId": "206371178326-b2eadope1ellofrahkc3n54vrlk3istu.apps.googleusercontent.com",
+  "oAuthClientId": "907137608035-qhtl4rptro5sn5ncbojs15gvconhkhc1.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

@@ -25,8 +25,19 @@ import {
   X,
 } from 'lucide-react';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { GoogleSignInButton } from './GoogleSignInButton';
 import { t } from '../i18n/translations';
-import { exportExistingChatFile, exportMarkdownMessageDirectly } from '../lib/exportHelper';
+import {
+  connectGoogleSlides,
+  getGoogleAccessToken,
+  hasGoogleSlidesAccess,
+  subscribeGoogleTokenStatus,
+} from '../lib/firebase';
+import {
+  createGoogleSlidesAndExportPptx,
+  exportExistingChatFile,
+  exportMarkdownMessageDirectly,
+} from '../lib/exportHelper';
 import type {
   ChatAttachment,
   ChatMessage,
@@ -94,6 +105,10 @@ export function ChatWorkspace({
   const [transcribing, setTranscribing] = useState(false);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState('');
+  const [googleConnected, setGoogleConnected] = useState(() => hasGoogleSlidesAccess());
+  const [pushingSlidesMsgId, setPushingSlidesMsgId] = useState<string | null>(null);
+  const [slidesLinksByMsgId, setSlidesLinksByMsgId] = useState<Record<string, string>>({});
+  const [slidesErrorByMsgId, setSlidesErrorByMsgId] = useState<Record<string, string>>({});
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -103,6 +118,11 @@ export function ChatWorkspace({
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const labels = t(language);
+
+  useEffect(() => {
+    setGoogleConnected(hasGoogleSlidesAccess());
+    return subscribeGoogleTokenStatus((connected) => setGoogleConnected(connected));
+  }, []);
 
   useEffect(() => {
     setModel(defaultModel || 'gemini-3.1-flash-lite');
@@ -427,43 +447,146 @@ export function ChatWorkspace({
                         <MarkdownRenderer content={msg.content || (isStreaming ? '...' : '')} />
 
                         {msg.generatedFile && (
-                          <div className="rounded-xl border border-[#8057DC]/35 dark:border-[#9670F5]/40 bg-white dark:bg-[#111116] p-3.5 flex flex-wrap items-center justify-between gap-3">
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div className="w-9 h-9 rounded-lg bg-[#8057DC]/10 dark:bg-[#9670F5]/15 text-[#8057DC] dark:text-[#B8A0FF] flex items-center justify-center shrink-0 font-display text-xs font-bold uppercase">
-                                {msg.generatedFile.format}
-                              </div>
-                              <div className="min-w-0">
-                                <div className="text-xs font-semibold truncate text-[#17151F] dark:text-[#F7F6FA]">
-                                  {msg.generatedFile.filename}
+                          <div className="rounded-xl border border-[#8057DC]/35 dark:border-[#9670F5]/40 bg-white dark:bg-[#111116] p-3.5 space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-9 h-9 rounded-lg bg-[#8057DC]/10 dark:bg-[#9670F5]/15 text-[#8057DC] dark:text-[#B8A0FF] flex items-center justify-center shrink-0 font-display text-xs font-bold uppercase">
+                                  {msg.generatedFile.format}
                                 </div>
-                                <div className="text-[11px] text-[#777386] dark:text-[#92909F] truncate">
-                                  {msg.generatedFile.summary} ·{' '}
-                                  {Math.max(1, Math.round(msg.generatedFile.sizeBytes / 1024))} KB
-                                  {msg.generatedFile.sources && msg.generatedFile.sources.length > 0
-                                    ? ` · ${msg.generatedFile.sources.length} web sources`
-                                    : ''}
+                                <div className="min-w-0">
+                                  <div className="text-xs font-semibold truncate text-[#17151F] dark:text-[#F7F6FA]">
+                                    {msg.generatedFile.filename}
+                                  </div>
+                                  <div className="text-[11px] text-[#777386] dark:text-[#92909F] truncate">
+                                    {msg.generatedFile.summary} ·{' '}
+                                    {Math.max(1, Math.round(msg.generatedFile.sizeBytes / 1024))} KB
+                                    {msg.generatedFile.sources && msg.generatedFile.sources.length > 0
+                                      ? ` · ${msg.generatedFile.sources.length} web sources`
+                                      : ''}
+                                  </div>
                                 </div>
                               </div>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              {onOpenGeneratedInStudio && (
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                {(msg.generatedFile.googleSlidesUrl || slidesLinksByMsgId[msg.id]) && (
+                                  <a
+                                    href={msg.generatedFile.googleSlidesUrl || slidesLinksByMsgId[msg.id]}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-semibold hover:bg-emerald-500/15"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                    <span>Open in Google Slides</span>
+                                  </a>
+                                )}
+                                {msg.generatedFile.format === 'pptx' &&
+                                  msg.generatedFile.presentationSpec &&
+                                  !(msg.generatedFile.googleSlidesUrl || slidesLinksByMsgId[msg.id]) &&
+                                  (googleConnected ? (
+                                    <button
+                                      type="button"
+                                      disabled={pushingSlidesMsgId === msg.id}
+                                      onClick={async () => {
+                                        setPushingSlidesMsgId(msg.id);
+                                        setSlidesErrorByMsgId((p) => ({ ...p, [msg.id]: '' }));
+                                        try {
+                                          const token = getGoogleAccessToken() || (await connectGoogleSlides());
+                                          const res = await createGoogleSlidesAndExportPptx(
+                                            msg.generatedFile!.presentationSpec!,
+                                            token,
+                                          );
+                                          setSlidesLinksByMsgId((p) => ({
+                                            ...p,
+                                            [msg.id]: res.googleSlidesUrl,
+                                          }));
+                                        } catch (err) {
+                                          setSlidesErrorByMsgId((p) => ({
+                                            ...p,
+                                            [msg.id]:
+                                              err instanceof Error
+                                                ? err.message
+                                                : 'Failed to create Google Slides deck.',
+                                          }));
+                                        } finally {
+                                          setPushingSlidesMsgId(null);
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#8057DC] dark:border-[#9670F5] text-xs font-medium text-[#8057DC] dark:text-[#B8A0FF] hover:bg-[#8057DC]/10 disabled:opacity-50"
+                                    >
+                                      {pushingSlidesMsgId === msg.id ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Layers className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>Create in Google Slides</span>
+                                    </button>
+                                  ) : (
+                                    <GoogleSignInButton
+                                      compact
+                                      disabled={pushingSlidesMsgId === msg.id}
+                                      onClick={async () => {
+                                        setPushingSlidesMsgId(msg.id);
+                                        setSlidesErrorByMsgId((p) => ({ ...p, [msg.id]: '' }));
+                                        try {
+                                          const token = await connectGoogleSlides();
+                                          const res = await createGoogleSlidesAndExportPptx(
+                                            msg.generatedFile!.presentationSpec!,
+                                            token,
+                                          );
+                                          setSlidesLinksByMsgId((p) => ({
+                                            ...p,
+                                            [msg.id]: res.googleSlidesUrl,
+                                          }));
+                                        } catch (err) {
+                                          setSlidesErrorByMsgId((p) => ({
+                                            ...p,
+                                            [msg.id]:
+                                              err instanceof Error
+                                                ? err.message
+                                                : 'Google Slides connection cancelled.',
+                                          }));
+                                        } finally {
+                                          setPushingSlidesMsgId(null);
+                                        }
+                                      }}
+                                    />
+                                  ))}
+                                {onOpenGeneratedInStudio && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const linkedUrl =
+                                        msg.generatedFile!.googleSlidesUrl || slidesLinksByMsgId[msg.id];
+                                      if (linkedUrl && msg.generatedFile!.presentationSpec) {
+                                        onOpenGeneratedInStudio({
+                                          ...msg.generatedFile!,
+                                          googleSlidesUrl: linkedUrl,
+                                          presentationSpec: {
+                                            ...msg.generatedFile!.presentationSpec,
+                                            googleSlidesUrl: linkedUrl,
+                                          },
+                                        });
+                                      } else {
+                                        onOpenGeneratedInStudio(msg.generatedFile!);
+                                      }
+                                    }}
+                                    className="px-2.5 py-1.5 rounded-lg border border-[#E4E1EE] dark:border-[#292936] text-xs font-medium hover:border-[#8057DC]"
+                                  >
+                                    Edit in Studio
+                                  </button>
+                                )}
                                 <button
                                   type="button"
-                                  onClick={() => onOpenGeneratedInStudio(msg.generatedFile!)}
-                                  className="px-2.5 py-1.5 rounded-lg border border-[#E4E1EE] dark:border-[#292936] text-xs font-medium hover:border-[#8057DC]"
+                                  onClick={() => exportExistingChatFile(msg.generatedFile!)}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#8057DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90"
                                 >
-                                  Edit in Studio
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>Download .{msg.generatedFile.format.toUpperCase()}</span>
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => exportExistingChatFile(msg.generatedFile!)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#8057DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90"
-                              >
-                                <Download className="w-3.5 h-3.5" />
-                                <span>Download .{msg.generatedFile.format.toUpperCase()}</span>
-                              </button>
+                              </div>
                             </div>
+                            {slidesErrorByMsgId[msg.id] && (
+                              <p className="text-[11px] text-red-500">{slidesErrorByMsgId[msg.id]}</p>
+                            )}
                           </div>
                         )}
                       </div>
@@ -562,22 +685,28 @@ export function ChatWorkspace({
                                   key={fmt}
                                   type="button"
                                   disabled={exportingMsgId !== null}
-                                  onClick={async () => {
-                                    setExportingMsgId(key);
-                                    try {
-                                      const titleLine =
-                                        msg.content.split('\n').find((l) => l.trim().length > 0) ||
-                                        'LUNA AI Output';
-                                      await exportMarkdownMessageDirectly(
-                                        fmt,
-                                        titleLine,
-                                        msg.content,
-                                        language,
-                                      );
-                                    } finally {
-                                      setExportingMsgId(null);
-                                    }
-                                  }}
+                                    onClick={async () => {
+                                      setExportingMsgId(key);
+                                      try {
+                                        const titleLine =
+                                          msg.content.split('\n').find((l) => l.trim().length > 0) ||
+                                          'LUNA AI Output';
+                                        const result = await exportMarkdownMessageDirectly(
+                                          fmt,
+                                          titleLine,
+                                          msg.content,
+                                          language,
+                                        );
+                                        if (result?.googleSlidesUrl) {
+                                          setSlidesLinksByMsgId((p) => ({
+                                            ...p,
+                                            [msg.id]: result.googleSlidesUrl!,
+                                          }));
+                                        }
+                                      } finally {
+                                        setExportingMsgId(null);
+                                      }
+                                    }}
                                   className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-[#F1EFF6] dark:hover:bg-[#191922] text-[11px] font-medium text-[#777386] dark:text-[#92909F] hover:text-[#8057DC] dark:hover:text-[#B8A0FF] transition-colors disabled:opacity-40"
                                   title={`Download directly as ${fmt.toUpperCase()}`}
                                 >
@@ -590,6 +719,17 @@ export function ChatWorkspace({
                                 </button>
                               );
                             })}
+                            {slidesLinksByMsgId[msg.id] && !msg.generatedFile && (
+                              <a
+                                href={slidesLinksByMsgId[msg.id]}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                                <span>Google Slides</span>
+                              </a>
+                            )}
                           </div>
                         )}
                       </>

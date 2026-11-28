@@ -421,7 +421,9 @@ export default function App() {
           ? ` Researched across ${generatedFile.sources.length} live web sources (embedded in the file).`
           : '';
 
-      finalText = `Generated **${generatedFile.filename}** (${formatLabel}) and started the download.${sourceNote}\n\n${generatedFile.summary}`;
+      finalText = generatedFile.googleSlidesUrl
+        ? `Created your presentation in **Google Slides** and exported **${generatedFile.filename}**.${sourceNote}\n\n${generatedFile.summary}`
+        : `Generated **${generatedFile.filename}** (${formatLabel}) and started the download.${sourceNote}\n\n${generatedFile.summary}`;
 
       if (isVerifiedCloud && firebaseUser) {
         await saveArtifactRecord(

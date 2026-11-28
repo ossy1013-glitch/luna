@@ -31,6 +31,11 @@ import {
   type PresentationSpec,
   type SpreadsheetSpec,
 } from './server/docGenerator.ts';
+import {
+  createGoogleSlidesPresentation,
+  exportGoogleSlidesAsPptx,
+  GoogleSlidesApiError,
+} from './server/googleSlides.ts';
 
 const PORT = 3000;
 const app = express();
@@ -1120,6 +1125,100 @@ app.post('/api/presentations/export', async (req, res) => {
   }
 });
 
+// Google Slides API: Create real Google Slides deck + export .PPTX via Google Drive
+function extractGoogleBearerToken(authHeader?: string): string | null {
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  if (!token || token.length < 16 || /\s/.test(token)) return null;
+  return token;
+}
+
+app.post('/api/google-slides/create', async (req, res) => {
+  const googleToken = extractGoogleBearerToken(req.headers.authorization);
+  if (!googleToken) {
+    res.status(401).json({
+      error: 'Google Workspace OAuth access token is required. Please sign in with Google to connect Google Slides.',
+    });
+    return;
+  }
+
+  try {
+    const { presentation } = req.body as { presentation?: PresentationSpec };
+    if (!presentation || !Array.isArray(presentation.slides) || presentation.slides.length === 0) {
+      res.status(400).json({ error: 'Presentation specification with at least one slide is required.' });
+      return;
+    }
+
+    const result = await createGoogleSlidesPresentation(presentation, googleToken);
+    const safeSlug = (
+      (presentation.title || 'luna-presentation')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'luna-presentation'
+    ).slice(0, 48);
+
+    res.json({
+      presentationId: result.presentationId,
+      googleSlidesUrl: result.googleSlidesUrl,
+      filename: `${safeSlug}.pptx`,
+      mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+      sizeBytes: result.pptxBuffer.length,
+      fileBase64: result.pptxBuffer.toString('base64'),
+    });
+  } catch (err) {
+    if (err instanceof GoogleSlidesApiError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to create Google Slides presentation.',
+    });
+  }
+});
+
+app.get('/api/google-slides/export/:presentationId', async (req, res) => {
+  const googleToken = extractGoogleBearerToken(req.headers.authorization);
+  if (!googleToken) {
+    res.status(401).json({
+      error: 'Google Workspace OAuth access token is required. Please sign in with Google.',
+    });
+    return;
+  }
+
+  const presentationId = String(req.params.presentationId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{8,128}$/.test(presentationId)) {
+    res.status(400).json({ error: 'Invalid Google Slides presentation ID.' });
+    return;
+  }
+
+  try {
+    const buffer = await exportGoogleSlidesAsPptx(presentationId, googleToken);
+    const rawName = typeof req.query.filename === 'string' ? req.query.filename : 'luna-presentation';
+    const safeSlug = (
+      rawName
+        .toLowerCase()
+        .replace(/\.pptx$/i, '')
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'luna-presentation'
+    ).slice(0, 48);
+
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="${safeSlug}.pptx"`);
+    res.send(buffer);
+  } catch (err) {
+    if (err instanceof GoogleSlidesApiError) {
+      res.status(err.status).json({ error: err.message });
+      return;
+    }
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to export Google Slides presentation.',
+    });
+  }
+});
+
 // Single-shot fast direct generation + binary compile for PDF, Word (.docx), and PowerPoint (.pptx)
 app.post('/api/direct/generate', optionalAuth, async (req, res) => {
   try {
@@ -1132,6 +1231,7 @@ app.post('/api/direct/generate', optionalAuth, async (req, res) => {
       pageTarget,
       contextText,
       useWebSearch = true,
+      skipBinary = false,
     } = req.body as {
       prompt?: string;
       format?: 'pdf' | 'docx' | 'pptx';
@@ -1141,6 +1241,7 @@ app.post('/api/direct/generate', optionalAuth, async (req, res) => {
       pageTarget?: number;
       contextText?: string;
       useWebSearch?: boolean;
+      skipBinary?: boolean;
     };
 
     if (!prompt || !prompt.trim()) {
@@ -1160,12 +1261,27 @@ app.post('/api/direct/generate', optionalAuth, async (req, res) => {
         useWebSearch,
       });
 
-      const pptxBuffer = await generatePptxBuffer(deck);
       const safeSlug =
         (deck.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'luna-presentation').slice(
           0,
           48,
         );
+
+      if (skipBinary) {
+        res.json({
+          format: 'pptx',
+          filename: `${safeSlug}.pptx`,
+          mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+          sizeBytes: 0,
+          fileBase64: '',
+          presentation: deck,
+          sources,
+          searchQuery,
+        });
+        return;
+      }
+
+      const pptxBuffer = await generatePptxBuffer(deck);
 
       res.json({
         format: 'pptx',

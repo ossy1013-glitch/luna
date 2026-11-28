@@ -24,6 +24,8 @@ export interface GeneratedChatFile {
   sources?: Citation[];
   documentSpec?: DocumentSpec;
   presentationSpec?: PresentationSpec;
+  googlePresentationId?: string;
+  googleSlidesUrl?: string;
 }
 
 export interface UserPreferences {
@@ -201,6 +203,8 @@ export interface PresentationSpec {
   language?: string;
   slides: SlideSpec[];
   sources?: Citation[];
+  googlePresentationId?: string;
+  googleSlidesUrl?: string;
 }
 
 export interface GeneratedArtifact {

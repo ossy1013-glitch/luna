@@ -1,3 +1,4 @@
+import { clearGoogleAccessToken, getGoogleAccessToken } from './firebase';
 import type {
   DocumentSection,
   DocumentSpec,
@@ -6,6 +7,86 @@ import type {
   PresentationSpec,
   SlideSpec,
 } from '../types/luna';
+
+export async function createGoogleSlidesAndExportPptx(
+  presentation: PresentationSpec,
+  explicitToken?: string,
+): Promise<{
+  presentationId: string;
+  googleSlidesUrl: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  fileBase64: string;
+}> {
+  const token = explicitToken || getGoogleAccessToken();
+  if (!token) {
+    throw new Error('Please sign in with Google to connect Google Slides.');
+  }
+
+  const res = await fetch('/api/google-slides/create', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ presentation }),
+  });
+
+  const data = await res.json().catch(() => ({} as Record<string, unknown>));
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403) {
+      clearGoogleAccessToken();
+    }
+    throw new Error((data.error as string) || 'Failed to create Google Slides presentation.');
+  }
+
+  const presentationId = String(data.presentationId || '');
+  const googleSlidesUrl = String(data.googleSlidesUrl || '');
+  if (!presentationId || !googleSlidesUrl.startsWith('https://docs.google.com/presentation/')) {
+    throw new Error('Unexpected response from Google Slides API.');
+  }
+
+  return {
+    presentationId,
+    googleSlidesUrl,
+    filename: String(data.filename || 'luna-presentation.pptx'),
+    mimeType: String(
+      data.mimeType || 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    ),
+    sizeBytes: Number(data.sizeBytes || 0),
+    fileBase64: String(data.fileBase64 || ''),
+  };
+}
+
+export async function downloadGoogleSlidesPptx(
+  presentationId: string,
+  filename: string,
+  explicitToken?: string,
+): Promise<void> {
+  const token = explicitToken || getGoogleAccessToken();
+  if (!token) {
+    throw new Error('Please sign in with Google to export from Google Slides.');
+  }
+
+  const res = await fetch(
+    `/api/google-slides/export/${encodeURIComponent(presentationId)}?filename=${encodeURIComponent(filename)}`,
+    {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    },
+  );
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403) {
+      clearGoogleAccessToken();
+    }
+    const data = await res.json().catch(() => ({} as { error?: string }));
+    throw new Error(data.error || 'Failed to export .PPTX from Google Slides.');
+  }
+
+  const blob = await res.blob();
+  triggerBlobDownload(blob, filename.endsWith('.pptx') ? filename : `${filename}.pptx`);
+}
 
 export function detectDirectFileIntent(text: string): 'pdf' | 'docx' | 'pptx' | null {
   const normalized = text.trim().toLowerCase();
@@ -88,6 +169,8 @@ export async function generateDirectFile({
   useWebSearch?: boolean;
   autoDownload?: boolean;
 }): Promise<GeneratedChatFile> {
+  const googleToken = format === 'pptx' ? getGoogleAccessToken() : null;
+
   const res = await fetch('/api/direct/generate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -97,6 +180,7 @@ export async function generateDirectFile({
       language,
       contextText,
       useWebSearch,
+      skipBinary: Boolean(googleToken && format === 'pptx'),
     }),
   });
   const data = await res.json().catch(() => ({} as Record<string, unknown>));
@@ -104,27 +188,75 @@ export async function generateDirectFile({
     throw new Error((data.error as string) || `Failed to generate ${format.toUpperCase()} file.`);
   }
 
-  const fileBase64 = String(data.fileBase64 || '');
-  const mimeType = String(data.mimeType || 'application/octet-stream');
-  const filename = String(data.filename || `luna-output.${format}`);
-  const sizeBytes = Number(data.sizeBytes || 0);
+  let fileBase64 = String(data.fileBase64 || '');
+  let mimeType = String(data.mimeType || 'application/octet-stream');
+  let filename = String(data.filename || `luna-output.${format}`);
+  let sizeBytes = Number(data.sizeBytes || 0);
   const sources = Array.isArray(data.sources) ? (data.sources as Array<{ title: string; uri: string }>) : [];
-
-  if (autoDownload && fileBase64) {
-    triggerBase64Download(fileBase64, mimeType, filename);
-  }
 
   if (format === 'pptx') {
     const pres = data.presentation as PresentationSpec;
+    let googlePresentationId: string | undefined;
+    let googleSlidesUrl: string | undefined;
+
+    if (googleToken && pres) {
+      try {
+        const slidesRes = await createGoogleSlidesAndExportPptx(pres, googleToken);
+        googlePresentationId = slidesRes.presentationId;
+        googleSlidesUrl = slidesRes.googleSlidesUrl;
+        pres.googlePresentationId = googlePresentationId;
+        pres.googleSlidesUrl = googleSlidesUrl;
+        fileBase64 = slidesRes.fileBase64;
+        mimeType = slidesRes.mimeType;
+        filename = slidesRes.filename;
+        sizeBytes = slidesRes.sizeBytes;
+      } catch {
+        // Fallback to local PPTX export if Google token expired or Slides API failed
+        const fallbackRes = await fetch('/api/presentations/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ format: 'pptx', presentation: pres }),
+        });
+        if (fallbackRes.ok) {
+          const blob = await fallbackRes.blob();
+          sizeBytes = blob.size;
+          if (autoDownload) {
+            triggerBlobDownload(blob, filename);
+          }
+          return {
+            format: 'pptx',
+            filename,
+            title: pres?.title || prompt.slice(0, 80),
+            sizeBytes,
+            summary: `${pres?.slides?.length || 0} slides · ${pres?.theme || 'modern'} theme`,
+            sources,
+            presentationSpec: pres,
+          };
+        }
+      }
+    }
+
+    if (autoDownload && fileBase64) {
+      triggerBase64Download(fileBase64, mimeType, filename);
+    }
+
     return {
       format: 'pptx',
       filename,
       title: pres?.title || prompt.slice(0, 80),
       sizeBytes,
-      summary: `${pres?.slides?.length || 0} slides · ${pres?.theme || 'modern'} theme`,
+      summary: googleSlidesUrl
+        ? `${pres?.slides?.length || 0} slides · Generated with Google Slides`
+        : `${pres?.slides?.length || 0} slides · ${pres?.theme || 'modern'} theme`,
       sources,
       presentationSpec: pres,
+      googlePresentationId,
+      googleSlidesUrl,
     };
+  }
+
+  if (autoDownload && fileBase64) {
+    triggerBase64Download(fileBase64, mimeType, filename);
   }
 
   const doc = data.document as DocumentSpec;
@@ -242,6 +374,15 @@ export function markdownToPresentationSpec(
 
 export async function exportExistingChatFile(file: GeneratedChatFile): Promise<void> {
   if (file.format === 'pptx' && file.presentationSpec) {
+    const token = getGoogleAccessToken();
+    if (file.googlePresentationId && token) {
+      try {
+        await downloadGoogleSlidesPptx(file.googlePresentationId, file.filename, token);
+        return;
+      } catch {
+        // Fallback below
+      }
+    }
     const res = await fetch('/api/presentations/export', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -268,7 +409,7 @@ export async function exportMarkdownMessageDirectly(
   title: string,
   markdown: string,
   language: LanguageCode,
-): Promise<void> {
+): Promise<{ googleSlidesUrl?: string }> {
   const cleanTitle = title.replace(/[#*`]/g, '').trim().slice(0, 60) || 'LUNA AI Output';
   const slug =
     cleanTitle.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) ||
@@ -276,6 +417,16 @@ export async function exportMarkdownMessageDirectly(
 
   if (format === 'pptx') {
     const presentation = markdownToPresentationSpec(cleanTitle, markdown, language);
+    const token = getGoogleAccessToken();
+    if (token) {
+      try {
+        const slidesRes = await createGoogleSlidesAndExportPptx(presentation, token);
+        triggerBase64Download(slidesRes.fileBase64, slidesRes.mimeType, slidesRes.filename);
+        return { googleSlidesUrl: slidesRes.googleSlidesUrl };
+      } catch {
+        // Fallback to local export if token expired
+      }
+    }
     const res = await fetch('/api/presentations/export', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -283,7 +434,7 @@ export async function exportMarkdownMessageDirectly(
     });
     if (!res.ok) throw new Error('PPTX export failed.');
     triggerBlobDownload(await res.blob(), `${slug}.pptx`);
-    return;
+    return {};
   }
 
   const document = markdownToDocumentSpec(cleanTitle, markdown, language);
@@ -294,4 +445,5 @@ export async function exportMarkdownMessageDirectly(
   });
   if (!res.ok) throw new Error(`${format.toUpperCase()} export failed.`);
   triggerBlobDownload(await res.blob(), `${slug}.${format}`);
+  return {};
 }

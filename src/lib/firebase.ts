@@ -3,6 +3,7 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  onAuthStateChanged,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
@@ -42,7 +43,8 @@ import type {
 } from '../types/luna';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+const firestoreDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
+export const db = firestoreDatabaseId ? getFirestore(app, firestoreDatabaseId) : getFirestore(app);
 export const auth = getAuth(app);
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
@@ -187,11 +189,75 @@ export function makeSafeId(prefix = 'id'): string {
   return `${prefix}_${raw}`.slice(0, 64);
 }
 
+export const SCOPES = [
+  'https://www.googleapis.com/auth/presentations',
+  'https://www.googleapis.com/auth/drive.file',
+] as const;
+
+let cachedAccessToken: string | null = null;
+const tokenListeners = new Set<(connected: boolean) => void>();
+
+function setCachedAccessToken(token: string | null): void {
+  cachedAccessToken = token;
+  const connected = Boolean(token);
+  tokenListeners.forEach((cb) => {
+    try {
+      cb(connected);
+    } catch {
+      // Ignore subscriber errors
+    }
+  });
+}
+
+export function getGoogleAccessToken(): string | null {
+  return cachedAccessToken;
+}
+
+export function hasGoogleSlidesAccess(): boolean {
+  return Boolean(cachedAccessToken);
+}
+
+export function clearGoogleAccessToken(): void {
+  setCachedAccessToken(null);
+}
+
+export function subscribeGoogleTokenStatus(cb: (connected: boolean) => void): () => void {
+  tokenListeners.add(cb);
+  return () => {
+    tokenListeners.delete(cb);
+  };
+}
+
+onAuthStateChanged(auth, (user) => {
+  if (!user) {
+    setCachedAccessToken(null);
+  }
+});
+
 export async function signInWithGoogle(): Promise<User> {
   const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
+  SCOPES.forEach((scope) => provider.addScope(scope));
+  provider.setCustomParameters({ prompt: 'consent select_account' });
   const cred = await signInWithPopup(auth, provider);
+  const credential = GoogleAuthProvider.credentialFromResult(cred);
+  if (credential?.accessToken) {
+    setCachedAccessToken(credential.accessToken);
+  }
   return cred.user;
+}
+
+export async function connectGoogleSlides(): Promise<string> {
+  const provider = new GoogleAuthProvider();
+  SCOPES.forEach((scope) => provider.addScope(scope));
+  provider.setCustomParameters({ prompt: 'consent select_account' });
+  const cred = await signInWithPopup(auth, provider);
+  const credential = GoogleAuthProvider.credentialFromResult(cred);
+  const token = credential?.accessToken;
+  if (!token) {
+    throw new Error('Google Slides authorization did not return an access token. Please try again.');
+  }
+  setCachedAccessToken(token);
+  return token;
 }
 
 export async function registerWithEmail(
@@ -217,6 +283,7 @@ export async function resetPassword(email: string): Promise<void> {
 }
 
 export async function logoutUser(): Promise<void> {
+  setCachedAccessToken(null);
   await signOut(auth);
 }
 
