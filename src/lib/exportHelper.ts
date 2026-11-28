@@ -78,12 +78,14 @@ export async function generateDirectFile({
   format,
   language,
   contextText,
+  useWebSearch = true,
   autoDownload = true,
 }: {
   prompt: string;
   format: 'pdf' | 'docx' | 'pptx';
   language: LanguageCode;
   contextText?: string;
+  useWebSearch?: boolean;
   autoDownload?: boolean;
 }): Promise<GeneratedChatFile> {
   const res = await fetch('/api/direct/generate', {
@@ -94,6 +96,7 @@ export async function generateDirectFile({
       format,
       language,
       contextText,
+      useWebSearch,
     }),
   });
   const data = await res.json().catch(() => ({} as Record<string, unknown>));
@@ -105,6 +108,7 @@ export async function generateDirectFile({
   const mimeType = String(data.mimeType || 'application/octet-stream');
   const filename = String(data.filename || `luna-output.${format}`);
   const sizeBytes = Number(data.sizeBytes || 0);
+  const sources = Array.isArray(data.sources) ? (data.sources as Array<{ title: string; uri: string }>) : [];
 
   if (autoDownload && fileBase64) {
     triggerBase64Download(fileBase64, mimeType, filename);
@@ -118,6 +122,7 @@ export async function generateDirectFile({
       title: pres?.title || prompt.slice(0, 80),
       sizeBytes,
       summary: `${pres?.slides?.length || 0} slides · ${pres?.theme || 'modern'} theme`,
+      sources,
       presentationSpec: pres,
     };
   }
@@ -131,6 +136,7 @@ export async function generateDirectFile({
     summary:
       doc?.executiveSummary?.slice(0, 220) ||
       `${doc?.sections?.length || 0} structured sections`,
+    sources,
     documentSpec: doc,
   };
 }

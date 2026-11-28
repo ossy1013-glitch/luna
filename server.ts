@@ -6,13 +6,14 @@ import path from 'node:path';
 import { Type } from '@google/genai';
 import {
   ai,
+  buildThinkingConfig,
   formatGeminiError,
   parseGeminiJson,
   resolveModel,
-  resolveThinkingLevel,
   SUPPORTED_MODELS,
   withGeminiFallback,
 } from './server/gemini.ts';
+import { performLiveWebSearch } from './server/webSearch.ts';
 import {
   optionalAuth,
   requireAdmin,
@@ -151,26 +152,49 @@ app.post('/api/gemini/chat', optionalAuth, async (req: AuthenticatedRequest, res
       };
     });
 
-    const buildConfig = (modelId: string) => {
-      const cfg: Record<string, unknown> = { systemInstruction };
-      if (modelId === 'gemini-4-hydrogen') {
-        cfg.thinkingConfig = { thinkingLevel: resolveThinkingLevel(thinkingLevel) };
+    let searchCitations: Array<{ title: string; uri: string }> = [];
+    let finalContents = contents;
+
+    if (useSearch) {
+      const lastUserMessage = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
+      if (lastUserMessage.trim()) {
+        const searchBundle = await performLiveWebSearch(lastUserMessage, language || 'auto');
+        if (searchBundle.contextText) {
+          searchCitations = searchBundle.sources;
+          finalContents = contents.map((item, idx) => {
+            if (idx === contents.length - 1 && item.role === 'user') {
+              return {
+                ...item,
+                parts: [
+                  {
+                    text: `[Live Web Search Context for "${searchBundle.searchQuery}"]\n${searchBundle.contextText}\n\nUse these retrieved web facts when answering and cite accurate details.`,
+                  },
+                  ...item.parts,
+                ],
+              };
+            }
+            return item;
+          });
+        }
       }
-      if (useSearch) {
-        cfg.tools = [{ googleSearch: {} }];
-      }
-      return cfg;
-    };
+    }
+
+    const buildConfig = (modelId: string) => ({
+      systemInstruction,
+      ...buildThinkingConfig(modelId, thinkingLevel),
+    });
 
     const { result: stream, modelUsed } = await withGeminiFallback(selectedModel, (m) =>
       ai.models.generateContentStream({
         model: m,
-        contents,
+        contents: finalContents,
         config: buildConfig(m),
       }),
     );
 
-    const citationsMap = new Map<string, { title: string; uri: string }>();
+    const citationsMap = new Map<string, { title: string; uri: string }>(
+      searchCitations.map((c) => [c.uri, c]),
+    );
 
     for await (const chunk of stream) {
       if (controller.signal.aborted) break;
@@ -225,7 +249,7 @@ app.post('/api/gemini/utility', async (req, res) => {
       ai.models.generateContent({
         model: m,
         contents: prompt,
-        config: m === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel: resolveThinkingLevel('MINIMAL') } } : undefined,
+        config: buildThinkingConfig(m, 'MINIMAL'),
       }),
     );
     res.json({ result: (response.text || '').trim() });
@@ -271,34 +295,42 @@ app.post('/api/gemini/research', optionalAuth, async (req, res) => {
         ? `\nPrioritize analyzing and comparing these URLs alongside web search: ${urls.slice(0, 10).join(', ')}`
         : '';
 
-    res.write(`data: ${JSON.stringify({ type: 'stage', stage: 'Searching live web sources and grounding claims...' })}\n\n`);
+    res.write(`data: ${JSON.stringify({ type: 'stage', stage: 'Searching live web sources and extracting verified references...' })}\n\n`);
 
-    const hasUrls = Array.isArray(urls) && urls.length > 0;
+    const requestedUrls = Array.isArray(urls) ? urls.slice(0, 6) : [];
+    const webBundle = await performLiveWebSearch(query.trim(), language || 'auto', requestedUrls);
 
-    const { result: stream } = await withGeminiFallback('gemini-3.1-flash-lite', (m) => {
-      const tools: Array<Record<string, unknown>> = [{ googleSearch: {} }];
-      if (hasUrls && m === 'gemini-4-hydrogen') {
-        tools.push({ urlContext: {} });
-      }
-      return ai.models.generateContentStream({
+    res.write(
+      `data: ${JSON.stringify({
+        type: 'stage',
+        stage: `Analyzing ${webBundle.sources.length} live web sources and synthesizing findings...`,
+      })}\n\n`,
+    );
+
+    const groundedPrompt = [
+      `Research Query: ${query.trim()}`,
+      urlPrompt,
+      webBundle.contextText
+        ? `\nLive Web Search Results & Source Extracts:\n${webBundle.contextText}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const { result: stream } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
+      ai.models.generateContentStream({
         model: m,
-        contents: `${query.trim()}${urlPrompt}`,
+        contents: groundedPrompt,
         config: {
-          systemInstruction: `You are LUNA Deep Research Agent. ${langInstruction} ${modeDirective} Always distinguish verified evidence from uncertain claims.`,
-          tools,
-          ...(m === 'gemini-4-hydrogen'
-            ? {
-                thinkingConfig: {
-                  thinkingLevel:
-                    mode === 'quick' ? resolveThinkingLevel('MINIMAL') : resolveThinkingLevel('LOW'),
-                },
-              }
-            : {}),
+          systemInstruction: `You are LUNA Deep Research Agent. ${langInstruction} ${modeDirective} Base claims on the provided live web sources, cite source titles/URLs inline where appropriate, and explicitly distinguish verified evidence from uncertain claims.`,
+          ...buildThinkingConfig(m, mode === 'quick' ? 'MINIMAL' : 'LOW'),
         },
-      });
-    });
+      }),
+    );
 
-    const sources = new Map<string, { title: string; uri: string }>();
+    const sources = new Map<string, { title: string; uri: string }>(
+      webBundle.sources.map((s) => [s.uri, s]),
+    );
     for await (const chunk of stream) {
       const text = chunk.text || '';
       const groundingChunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks;
@@ -343,13 +375,12 @@ app.post('/api/gemini/plan', optionalAuth, async (req, res) => {
         contents: `Objective: ${objective.trim()}\nAdditional Context: ${context || 'None'}\nLanguage: ${language || 'en'}`,
         config: {
           systemInstruction:
-            'You are LUNA Planning Mode. Break complex objectives into clear, ordered, actionable tasks with tools, dependencies, and concise reasoning summaries. Never output hidden chain-of-thought.',
-          ...(m === 'gemini-4-hydrogen'
-            ? { thinkingConfig: { thinkingLevel: resolveThinkingLevel('LOW') } }
-            : {}),
+            'You are LUNA Planning Mode. Break complex objectives into 4 to 8 clear, ordered, actionable tasks with tools, dependencies, and concise reasoning summaries. Always populate every required JSON field including tasks.',
+          ...buildThinkingConfig(m, 'LOW'),
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
+            required: ['title', 'objective', 'reasoningSummary', 'requirements', 'tasks'],
             properties: {
               title: { type: Type.STRING },
               objective: { type: Type.STRING },
@@ -359,6 +390,7 @@ app.post('/api/gemini/plan', optionalAuth, async (req, res) => {
                 type: Type.ARRAY,
                 items: {
                   type: Type.OBJECT,
+                  required: ['id', 'title', 'description', 'tool'],
                   properties: {
                     id: { type: Type.STRING },
                     title: { type: Type.STRING },
@@ -381,6 +413,8 @@ app.post('/api/gemini/plan', optionalAuth, async (req, res) => {
       requirements: [],
       tasks: [],
     });
+    if (!Array.isArray(plan.tasks)) plan.tasks = [];
+    if (!Array.isArray(plan.requirements)) plan.requirements = [];
     res.json({ plan });
   } catch (err) {
     const formatted = formatGeminiError(err);
@@ -409,27 +443,24 @@ app.post('/api/gemini/plan/execute-step', optionalAuth, async (req, res) => {
         : 'None yet.';
 
     const useWeb = /search|research|web|market|verify/i.test(`${task.tool || ''} ${task.title} ${task.description}`);
+    const webBundle = useWeb
+      ? await performLiveWebSearch(`${objective || ''} ${task.title}`, language || 'en')
+      : null;
 
     const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
       ai.models.generateContent({
         model: m,
-        contents: `Overall Objective: ${objective || ''}\nPrior Completed Steps:\n${priorContext}\n\nExecute Current Task:\nTitle: ${task.title}\nInstructions: ${task.description}`,
+        contents: `Overall Objective: ${objective || ''}\nPrior Completed Steps:\n${priorContext}\n${webBundle?.contextText ? `\nLive Web Search Context:\n${webBundle.contextText}\n` : ''}\nExecute Current Task:\nTitle: ${task.title}\nInstructions: ${task.description}`,
         config: {
           systemInstruction: `You are executing an approved step in LUNA Planning Mode. Produce concrete, verifiable deliverables in clear Markdown. Respond in language "${language || 'en'}".`,
-          ...(m === 'gemini-4-hydrogen'
-            ? { thinkingConfig: { thinkingLevel: resolveThinkingLevel('LOW') } }
-            : {}),
-          tools: useWeb ? [{ googleSearch: {} }] : undefined,
+          ...buildThinkingConfig(m, 'LOW'),
         },
       }),
     );
 
     res.json({
       output: (response.text || '').trim(),
-      citations:
-        response.candidates?.[0]?.groundingMetadata?.groundingChunks
-          ?.map((c) => (c as { web?: { title?: string; uri?: string } }).web)
-          .filter((w): w is { title: string; uri: string } => Boolean(w?.uri)) || [],
+      citations: webBundle?.sources || [],
     });
   } catch (err) {
     const formatted = formatGeminiError(err);
@@ -466,12 +497,11 @@ app.post('/api/gemini/coding', optionalAuth, async (req, res) => {
         config: {
           systemInstruction:
             'You are LUNA Coding Agent (Codex-style autonomous software engineer). Inspect the project files, create a clear development plan, and generate complete, production-ready code changes. Include runnable JavaScript test/entry files when helpful.',
-          ...(m === 'gemini-4-hydrogen'
-            ? { thinkingConfig: { thinkingLevel: resolveThinkingLevel('LOW') } }
-            : {}),
+          ...buildThinkingConfig(m, 'LOW'),
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
+            required: ['plan', 'summary', 'fileChanges'],
             properties: {
               plan: { type: Type.ARRAY, items: { type: Type.STRING } },
               summary: { type: Type.STRING },
@@ -519,14 +549,326 @@ app.post('/api/sandbox/run', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json(result);
 });
 
-// Document Studio: Plan & author real structured content
+// Helper: attach verified web research references to DocumentSpec
+function appendSourcesToDocument(
+  docSpec: DocumentSpec,
+  sources: Array<{ title: string; uri: string }>,
+  language?: string,
+): DocumentSpec {
+  if (!Array.isArray(docSpec.sections)) docSpec.sections = [];
+  if (sources.length === 0) return docSpec;
+  docSpec.sources = sources;
+  const alreadyHasSources = docSpec.sections.some((s) =>
+    /sources|references|citations|المصادر|المراجع/i.test(s.heading || ''),
+  );
+  if (!alreadyHasSources) {
+    const isAr = language === 'ar' || /[\u0600-\u06FF]/.test(docSpec.title || '');
+    docSpec.sections.push({
+      heading: isAr ? 'المصادر والمراجع الموثقة' : 'Verified Sources & References',
+      body: isAr
+        ? 'تم جمع الحقائق والبيانات الواردة في هذا المستند والتحقق منها عبر بحث الويب المباشر:'
+        : 'Key facts, metrics, and context in this document were grounded via live web search from the following sources:',
+      bullets: sources.map((s) => `${s.title} — ${s.uri}`),
+    });
+  }
+  return docSpec;
+}
+
+// Helper: attach verified web research references slide to PresentationSpec
+function appendSourcesToPresentation(
+  deck: PresentationSpec,
+  sources: Array<{ title: string; uri: string }>,
+  language?: string,
+): PresentationSpec {
+  if (!Array.isArray(deck.slides)) deck.slides = [];
+  if (sources.length === 0) return deck;
+  deck.sources = sources;
+  const alreadyHasSources = deck.slides.some((s) =>
+    /sources|references|citations|المصادر|المراجع/i.test(s.title || ''),
+  );
+  if (!alreadyHasSources) {
+    const isAr = language === 'ar' || /[\u0600-\u06FF]/.test(deck.title || '');
+    deck.slides.push({
+      id: `slide_sources_${deck.slides.length + 1}`,
+      layout: 'conclusion',
+      title: isAr ? 'المصادر والمراجع الموثقة' : 'Verified Sources & References',
+      subtitle: isAr ? 'مراجع البحث المباشر' : 'Live Web Search Grounding',
+      bullets: sources.slice(0, 6).map((s) => `${s.title} — ${s.uri}`),
+      speakerNotes: sources.map((s) => `${s.title}: ${s.uri}`).join('\n'),
+    });
+  }
+  return deck;
+}
+
+async function generateResearchedDocumentSpec({
+  prompt,
+  format,
+  language,
+  pageTarget,
+  contextText,
+  useWebSearch = true,
+}: {
+  prompt: string;
+  format: 'pdf' | 'docx';
+  language?: string;
+  pageTarget?: number;
+  contextText?: string;
+  useWebSearch?: boolean;
+}): Promise<{ document: DocumentSpec; sources: Array<{ title: string; uri: string }>; searchQuery: string }> {
+  const sectionTarget = Math.min(10, Math.max(4, Math.round((pageTarget || 6) * 0.75)));
+  const searchBundle = useWebSearch
+    ? await performLiveWebSearch(prompt, language || 'auto')
+    : { searchQuery: '', items: [], sources: [], contextText: '' };
+
+  const researchBlock = searchBundle.contextText
+    ? `\n\nLive Web Research Findings for "${searchBundle.searchQuery}":\n${searchBundle.contextText}`
+    : '';
+  const extraContext = contextText ? `\n\nAdditional Reference Context:\n${contextText.slice(0, 12000)}` : '';
+
+  const userPrompt = `Topic: ${prompt.trim()}\nTarget sections: ${sectionTarget}\nFormat: ${format}\nLanguage: ${language || 'auto'}${researchBlock}${extraContext}`;
+
+  const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
+    ai.models.generateContent({
+      model: m,
+      contents: userPrompt,
+      config: {
+        systemInstruction:
+          'You are LUNA Document Studio. Author a factual, publication-ready document grounded in the provided live web research findings. You MUST populate title, subtitle, docType, executiveSummary, and at least 4 rich sections (each with heading, 2+ sentence body, and 3-5 informative bullets; add a table or numeric chart series when helpful).',
+        ...buildThinkingConfig(m, 'MINIMAL'),
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          required: ['title', 'subtitle', 'docType', 'executiveSummary', 'sections'],
+          properties: {
+            title: { type: Type.STRING },
+            subtitle: { type: Type.STRING },
+            docType: { type: Type.STRING },
+            executiveSummary: { type: Type.STRING },
+            sections: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                required: ['heading', 'body', 'bullets'],
+                properties: {
+                  heading: { type: Type.STRING },
+                  body: { type: Type.STRING },
+                  bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  table: {
+                    type: Type.OBJECT,
+                    properties: {
+                      headers: { type: Type.ARRAY, items: { type: Type.STRING } },
+                      rows: { type: Type.ARRAY, items: { type: Type.ARRAY, items: { type: Type.STRING } } },
+                    },
+                  },
+                  chart: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING },
+                      labels: { type: Type.ARRAY, items: { type: Type.STRING } },
+                      values: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+                      unit: { type: Type.STRING },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    }),
+  );
+
+  let docSpec = parseGeminiJson<DocumentSpec>(response.text, {
+    title: prompt.trim().slice(0, 80),
+    sections: [],
+  });
+
+  // Safety retry without rigid nested schema if model returned 0 sections
+  if (!Array.isArray(docSpec.sections) || docSpec.sections.length === 0) {
+    const { result: retryRes } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
+      ai.models.generateContent({
+        model: m,
+        contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, docType, executiveSummary, sections (array of ${sectionTarget} objects each having heading, body, bullets array).`,
+        config: {
+          responseMimeType: 'application/json',
+          ...buildThinkingConfig(m, 'MINIMAL'),
+        },
+      }),
+    );
+    const retried = parseGeminiJson<DocumentSpec>(retryRes.text, docSpec);
+    if (Array.isArray(retried.sections) && retried.sections.length > 0) {
+      docSpec = retried;
+    }
+  }
+
+  if (!Array.isArray(docSpec.sections) || docSpec.sections.length === 0) {
+    docSpec.sections = searchBundle.items.slice(0, 4).map((item, idx) => ({
+      heading: item.title || `Key Finding ${idx + 1}`,
+      body: item.snippet,
+      bullets: [`Source URL: ${item.uri}`],
+    }));
+  }
+
+  docSpec.language = language || 'en';
+  docSpec = appendSourcesToDocument(docSpec, searchBundle.sources, docSpec.language);
+
+  return {
+    document: docSpec,
+    sources: searchBundle.sources,
+    searchQuery: searchBundle.searchQuery,
+  };
+}
+
+async function generateResearchedPresentationSpec({
+  topic,
+  audience,
+  objective,
+  slideCount,
+  theme,
+  language,
+  contextText,
+  useWebSearch = true,
+}: {
+  topic: string;
+  audience?: string;
+  objective?: string;
+  slideCount?: number;
+  theme?: PresentationSpec['theme'];
+  language?: string;
+  contextText?: string;
+  useWebSearch?: boolean;
+}): Promise<{ presentation: PresentationSpec; sources: Array<{ title: string; uri: string }>; searchQuery: string }> {
+  const count = Math.min(18, Math.max(4, Number(slideCount || 7)));
+  const searchBundle = useWebSearch
+    ? await performLiveWebSearch(topic, language || 'auto')
+    : { searchQuery: '', items: [], sources: [], contextText: '' };
+
+  const researchBlock = searchBundle.contextText
+    ? `\n\nLive Web Research Findings for "${searchBundle.searchQuery}":\n${searchBundle.contextText}`
+    : '';
+  const extraContext = contextText ? `\n\nAdditional Reference Context:\n${contextText.slice(0, 12000)}` : '';
+
+  const userPrompt = `Topic: ${topic.trim()}\nAudience: ${audience || 'General & Executive Audience'}\nObjective: ${objective || 'Inform, align, and inspire action'}\nSlide Count: ${count}\nTheme: ${theme || 'modern'}\nLanguage: ${language || 'auto'}${researchBlock}${extraContext}`;
+
+  const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
+    ai.models.generateContent({
+      model: m,
+      contents: userPrompt,
+      config: {
+        systemInstruction:
+          'You are LUNA Presentation Studio. Plan a visually diverse, factual, executive-grade slide deck grounded in the provided live web research findings. You MUST populate title, subtitle, audience, objective, and the requested slides array using varied layouts (cover, agenda, two-column, comparison, timeline, chart-data, metrics, conclusion) with crisp bullets and speakerNotes on every slide.',
+        ...buildThinkingConfig(m, 'MINIMAL'),
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          required: ['title', 'subtitle', 'audience', 'objective', 'slides'],
+          properties: {
+            title: { type: Type.STRING },
+            subtitle: { type: Type.STRING },
+            audience: { type: Type.STRING },
+            objective: { type: Type.STRING },
+            slides: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                required: ['id', 'layout', 'title', 'bullets', 'speakerNotes'],
+                properties: {
+                  id: { type: Type.STRING },
+                  layout: { type: Type.STRING },
+                  title: { type: Type.STRING },
+                  subtitle: { type: Type.STRING },
+                  bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  leftTitle: { type: Type.STRING },
+                  leftPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  rightTitle: { type: Type.STRING },
+                  rightPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  metrics: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.OBJECT,
+                      properties: {
+                        label: { type: Type.STRING },
+                        value: { type: Type.STRING },
+                        note: { type: Type.STRING },
+                      },
+                    },
+                  },
+                  chart: {
+                    type: Type.OBJECT,
+                    properties: {
+                      title: { type: Type.STRING },
+                      type: { type: Type.STRING },
+                      labels: { type: Type.ARRAY, items: { type: Type.STRING } },
+                      values: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+                    },
+                  },
+                  visualNote: { type: Type.STRING },
+                  speakerNotes: { type: Type.STRING },
+                },
+              },
+            },
+          },
+        },
+      },
+    }),
+  );
+
+  let deck = parseGeminiJson<PresentationSpec>(response.text, {
+    title: topic.trim().slice(0, 80),
+    theme: theme || 'modern',
+    slides: [],
+  });
+
+  if (!Array.isArray(deck.slides) || deck.slides.length === 0) {
+    const { result: retryRes } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
+      ai.models.generateContent({
+        model: m,
+        contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, audience, objective, slides (array of ${count} objects each having id, layout, title, bullets array, speakerNotes).`,
+        config: {
+          responseMimeType: 'application/json',
+          ...buildThinkingConfig(m, 'MINIMAL'),
+        },
+      }),
+    );
+    const retried = parseGeminiJson<PresentationSpec>(retryRes.text, deck);
+    if (Array.isArray(retried.slides) && retried.slides.length > 0) {
+      deck = retried;
+    }
+  }
+
+  if (!Array.isArray(deck.slides) || deck.slides.length === 0) {
+    deck.slides = [
+      { id: 'slide_1', layout: 'cover', title: deck.title || topic.trim(), subtitle: 'Researched Briefing' },
+      ...searchBundle.items.slice(0, 4).map((item, idx) => ({
+        id: `slide_${idx + 2}`,
+        layout: 'agenda' as const,
+        title: item.title,
+        bullets: [item.snippet.slice(0, 260)],
+        speakerNotes: item.uri,
+      })),
+    ];
+  }
+
+  deck.theme = theme || 'modern';
+  deck.language = language || 'en';
+  deck = appendSourcesToPresentation(deck, searchBundle.sources, deck.language);
+
+  return {
+    presentation: deck,
+    sources: searchBundle.sources,
+    searchQuery: searchBundle.searchQuery,
+  };
+}
+
+// Document Studio: Plan & author real structured content (with live web search grounding)
 app.post('/api/documents/plan', optionalAuth, async (req, res) => {
   try {
-    const { prompt, format, language, pageTarget } = req.body as {
+    const { prompt, format, language, pageTarget, useWebSearch = true } = req.body as {
       prompt?: string;
       format?: 'pdf' | 'docx' | 'xlsx';
       language?: string;
       pageTarget?: number;
+      useWebSearch?: boolean;
     };
 
     if (!prompt || !prompt.trim()) {
@@ -535,25 +877,33 @@ app.post('/api/documents/plan', optionalAuth, async (req, res) => {
     }
 
     if (format === 'xlsx') {
+      const searchBundle = useWebSearch
+        ? await performLiveWebSearch(prompt.trim(), language || 'auto')
+        : { searchQuery: '', items: [], sources: [], contextText: '' };
+
+      const researchNote = searchBundle.contextText
+        ? `\n\nLive Web Research Reference Data:\n${searchBundle.contextText}`
+        : '';
+
       const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
         ai.models.generateContent({
           model: m,
-          contents: `Create a comprehensive, realistic multi-sheet Excel spreadsheet specification for: ${prompt.trim()}. Language: ${language || 'en'}.`,
+          contents: `Create a comprehensive, realistic multi-sheet Excel spreadsheet specification for: ${prompt.trim()}. Language: ${language || 'en'}.${researchNote}`,
           config: {
             systemInstruction:
-              'Generate structured multi-sheet tabular data with realistic numerical rows suitable for Excel SUM and AVERAGE formulas.',
-            ...(m === 'gemini-4-hydrogen'
-              ? { thinkingConfig: { thinkingLevel: resolveThinkingLevel('MINIMAL') } }
-              : {}),
+              'Generate structured multi-sheet tabular data with realistic numerical rows grounded in the provided web context and suitable for Excel SUM and AVERAGE formulas. You MUST populate title and sheets.',
+            ...buildThinkingConfig(m, 'MINIMAL'),
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
+              required: ['title', 'sheets'],
               properties: {
                 title: { type: Type.STRING },
                 sheets: {
                   type: Type.ARRAY,
                   items: {
                     type: Type.OBJECT,
+                    required: ['name', 'columns', 'rows'],
                     properties: {
                       name: { type: Type.STRING },
                       columns: { type: Type.ARRAY, items: { type: Type.STRING } },
@@ -585,7 +935,7 @@ app.post('/api/documents/plan', optionalAuth, async (req, res) => {
           columns: s.columns || [],
           summaryFormulaLabel: s.summaryFormulaLabel || 'Total',
           rows: (s.rows || []).map((row) =>
-            row.map((cell) => {
+            (Array.isArray(row) ? row : []).map((cell) => {
               const cleaned = String(cell).replace(/[$,%]/g, '').trim();
               if (cleaned !== '' && !Number.isNaN(Number(cleaned)) && /^[-+]?\d+(\.\d+)?$/.test(cleaned)) {
                 return Number(cleaned);
@@ -595,69 +945,36 @@ app.post('/api/documents/plan', optionalAuth, async (req, res) => {
           ),
         })),
       };
-      res.json({ format: 'xlsx', spreadsheet: normalized });
+      if (searchBundle.sources.length > 0) {
+        normalized.sheets.push({
+          name: 'Verified Sources',
+          columns: ['Source Title', 'URL'],
+          summaryFormulaLabel: 'Sources',
+          rows: searchBundle.sources.map((s) => [s.title, s.uri]),
+        });
+      }
+      res.json({
+        format: 'xlsx',
+        spreadsheet: normalized,
+        sources: searchBundle.sources,
+        searchQuery: searchBundle.searchQuery,
+      });
       return;
     }
 
-    const sectionTarget = Math.min(12, Math.max(4, Math.round((pageTarget || 6) * 0.8)));
-    const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      ai.models.generateContent({
-        model: m,
-        contents: `Topic: ${prompt.trim()}\nTarget sections: ${sectionTarget}\nFormat: ${format || 'pdf'}\nLanguage: ${language || 'en'}`,
-        config: {
-          systemInstruction:
-            'You are LUNA Document Studio. Plan and write a rich, crisp, structured document with executive summary, clear sections, bullet takeaways, comparison tables, and quantitative chart series where helpful.',
-          ...(m === 'gemini-4-hydrogen'
-            ? { thinkingConfig: { thinkingLevel: resolveThinkingLevel('MINIMAL') } }
-            : {}),
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              subtitle: { type: Type.STRING },
-              docType: { type: Type.STRING },
-              executiveSummary: { type: Type.STRING },
-              sections: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    heading: { type: Type.STRING },
-                    body: { type: Type.STRING },
-                    bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    table: {
-                      type: Type.OBJECT,
-                      properties: {
-                        headers: { type: Type.ARRAY, items: { type: Type.STRING } },
-                        rows: { type: Type.ARRAY, items: { type: Type.ARRAY, items: { type: Type.STRING } } },
-                      },
-                    },
-                    chart: {
-                      type: Type.OBJECT,
-                      properties: {
-                        title: { type: Type.STRING },
-                        labels: { type: Type.ARRAY, items: { type: Type.STRING } },
-                        values: { type: Type.ARRAY, items: { type: Type.NUMBER } },
-                        unit: { type: Type.STRING },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      }),
-    );
-
-    const documentSpec = parseGeminiJson<DocumentSpec>(response.text, {
-      title: prompt.trim().slice(0, 80),
-      sections: [],
+    const result = await generateResearchedDocumentSpec({
+      prompt: prompt.trim(),
+      format: format === 'docx' ? 'docx' : 'pdf',
+      language,
+      pageTarget,
+      useWebSearch,
     });
-    if (!Array.isArray(documentSpec.sections)) documentSpec.sections = [];
-    documentSpec.language = language || 'en';
-    res.json({ format: format || 'pdf', document: documentSpec });
+    res.json({
+      format: format || 'pdf',
+      document: result.document,
+      sources: result.sources,
+      searchQuery: result.searchQuery,
+    });
   } catch (err) {
     const formatted = formatGeminiError(err);
     res.status(formatted.status).json({ error: formatted.message });
@@ -712,16 +1029,17 @@ app.post('/api/documents/export', async (req, res) => {
   }
 });
 
-// Presentation Studio: Claude-style slide planning
+// Presentation Studio: Claude-style slide planning (with live web search grounding)
 app.post('/api/presentations/plan', optionalAuth, async (req, res) => {
   try {
-    const { topic, audience, objective, slideCount, theme, language } = req.body as {
+    const { topic, audience, objective, slideCount, theme, language, useWebSearch = true } = req.body as {
       topic?: string;
       audience?: string;
       objective?: string;
       slideCount?: number;
       theme?: PresentationSpec['theme'];
       language?: string;
+      useWebSearch?: boolean;
     };
 
     if (!topic || !topic.trim()) {
@@ -729,79 +1047,20 @@ app.post('/api/presentations/plan', optionalAuth, async (req, res) => {
       return;
     }
 
-    const count = Math.min(20, Math.max(4, Number(slideCount || 8)));
-    const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      ai.models.generateContent({
-        model: m,
-        contents: `Topic: ${topic.trim()}\nAudience: ${audience || 'General & Executive Audience'}\nObjective: ${objective || 'Inform, align, and inspire action'}\nSlide Count: ${count}\nTheme: ${theme || 'modern'}\nLanguage: ${language || 'en'}`,
-        config: {
-          systemInstruction:
-            'You are LUNA Presentation Studio. Plan a visually diverse, executive-grade slide deck using varied layouts (cover, agenda, two-column, comparison, timeline, chart-data, metrics, conclusion). Include speakerNotes and visualNote on every slide.',
-          ...(m === 'gemini-4-hydrogen'
-            ? { thinkingConfig: { thinkingLevel: resolveThinkingLevel('MINIMAL') } }
-            : {}),
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              subtitle: { type: Type.STRING },
-              audience: { type: Type.STRING },
-              objective: { type: Type.STRING },
-              slides: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    id: { type: Type.STRING },
-                    layout: { type: Type.STRING },
-                    title: { type: Type.STRING },
-                    subtitle: { type: Type.STRING },
-                    bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    leftTitle: { type: Type.STRING },
-                    leftPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    rightTitle: { type: Type.STRING },
-                    rightPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    metrics: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          label: { type: Type.STRING },
-                          value: { type: Type.STRING },
-                          note: { type: Type.STRING },
-                        },
-                      },
-                    },
-                    chart: {
-                      type: Type.OBJECT,
-                      properties: {
-                        title: { type: Type.STRING },
-                        type: { type: Type.STRING },
-                        labels: { type: Type.ARRAY, items: { type: Type.STRING } },
-                        values: { type: Type.ARRAY, items: { type: Type.NUMBER } },
-                      },
-                    },
-                    visualNote: { type: Type.STRING },
-                    speakerNotes: { type: Type.STRING },
-                  },
-                },
-              },
-            },
-          },
-        },
-      }),
-    );
-
-    const deck = parseGeminiJson<PresentationSpec>(response.text, {
-      title: topic.trim().slice(0, 80),
-      theme: theme || 'modern',
-      slides: [],
+    const result = await generateResearchedPresentationSpec({
+      topic: topic.trim(),
+      audience,
+      objective,
+      slideCount,
+      theme,
+      language,
+      useWebSearch,
     });
-    if (!Array.isArray(deck.slides)) deck.slides = [];
-    deck.theme = theme || 'modern';
-    deck.language = language || 'en';
-    res.json({ presentation: deck });
+    res.json({
+      presentation: result.presentation,
+      sources: result.sources,
+      searchQuery: result.searchQuery,
+    });
   } catch (err) {
     const formatted = formatGeminiError(err);
     res.status(formatted.status).json({ error: formatted.message });
@@ -864,7 +1123,16 @@ app.post('/api/presentations/export', async (req, res) => {
 // Single-shot fast direct generation + binary compile for PDF, Word (.docx), and PowerPoint (.pptx)
 app.post('/api/direct/generate', optionalAuth, async (req, res) => {
   try {
-    const { prompt, format, language, theme, slideCount, pageTarget, contextText } = req.body as {
+    const {
+      prompt,
+      format,
+      language,
+      theme,
+      slideCount,
+      pageTarget,
+      contextText,
+      useWebSearch = true,
+    } = req.body as {
       prompt?: string;
       format?: 'pdf' | 'docx' | 'pptx';
       language?: string;
@@ -872,6 +1140,7 @@ app.post('/api/direct/generate', optionalAuth, async (req, res) => {
       slideCount?: number;
       pageTarget?: number;
       contextText?: string;
+      useWebSearch?: boolean;
     };
 
     if (!prompt || !prompt.trim()) {
@@ -880,80 +1149,16 @@ app.post('/api/direct/generate', optionalAuth, async (req, res) => {
     }
 
     const safeFormat = format === 'docx' || format === 'pptx' ? format : 'pdf';
-    const contextAddon = contextText ? `\n\nReference Context:\n${contextText.slice(0, 12000)}` : '';
 
     if (safeFormat === 'pptx') {
-      const count = Math.min(16, Math.max(4, Number(slideCount || 7)));
-      const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-        ai.models.generateContent({
-          model: m,
-          contents: `Topic: ${prompt.trim()}\nSlide Count: ${count}\nTheme: ${theme || 'modern'}\nLanguage: ${language || 'auto'}${contextAddon}`,
-          config: {
-            systemInstruction:
-              'You are LUNA Presentation Studio. Plan a crisp, executive-grade slide deck with varied layouts (cover, agenda, two-column, comparison, timeline, chart-data, metrics, conclusion) and speakerNotes.',
-            ...(m === 'gemini-4-hydrogen'
-              ? { thinkingConfig: { thinkingLevel: resolveThinkingLevel('MINIMAL') } }
-              : {}),
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                title: { type: Type.STRING },
-                subtitle: { type: Type.STRING },
-                audience: { type: Type.STRING },
-                objective: { type: Type.STRING },
-                slides: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    properties: {
-                      id: { type: Type.STRING },
-                      layout: { type: Type.STRING },
-                      title: { type: Type.STRING },
-                      subtitle: { type: Type.STRING },
-                      bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
-                      leftTitle: { type: Type.STRING },
-                      leftPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
-                      rightTitle: { type: Type.STRING },
-                      rightPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
-                      metrics: {
-                        type: Type.ARRAY,
-                        items: {
-                          type: Type.OBJECT,
-                          properties: {
-                            label: { type: Type.STRING },
-                            value: { type: Type.STRING },
-                            note: { type: Type.STRING },
-                          },
-                        },
-                      },
-                      chart: {
-                        type: Type.OBJECT,
-                        properties: {
-                          title: { type: Type.STRING },
-                          type: { type: Type.STRING },
-                          labels: { type: Type.ARRAY, items: { type: Type.STRING } },
-                          values: { type: Type.ARRAY, items: { type: Type.NUMBER } },
-                        },
-                      },
-                      speakerNotes: { type: Type.STRING },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        }),
-      );
-
-      const deck = parseGeminiJson<PresentationSpec>(response.text, {
-        title: prompt.trim().slice(0, 80),
-        theme: theme || 'modern',
-        slides: [],
+      const { presentation: deck, sources, searchQuery } = await generateResearchedPresentationSpec({
+        topic: prompt.trim(),
+        slideCount,
+        theme,
+        language,
+        contextText,
+        useWebSearch,
       });
-      if (!Array.isArray(deck.slides)) deck.slides = [];
-      deck.theme = theme || 'modern';
-      deck.language = language || 'en';
 
       const pptxBuffer = await generatePptxBuffer(deck);
       const safeSlug =
@@ -969,68 +1174,20 @@ app.post('/api/direct/generate', optionalAuth, async (req, res) => {
         sizeBytes: pptxBuffer.length,
         fileBase64: pptxBuffer.toString('base64'),
         presentation: deck,
+        sources,
+        searchQuery,
       });
       return;
     }
 
-    const sectionTarget = Math.min(8, Math.max(4, Math.round((pageTarget || 6) * 0.75)));
-    const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      ai.models.generateContent({
-        model: m,
-        contents: `Topic: ${prompt.trim()}\nTarget sections: ${sectionTarget}\nFormat: ${safeFormat}\nLanguage: ${language || 'auto'}${contextAddon}`,
-        config: {
-          systemInstruction:
-            'You are LUNA Document Studio. Write a clear, professional structured document with executive summary, well-organized sections, bullet points, and tables or numeric charts where appropriate.',
-          ...(m === 'gemini-4-hydrogen'
-            ? { thinkingConfig: { thinkingLevel: resolveThinkingLevel('MINIMAL') } }
-            : {}),
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              title: { type: Type.STRING },
-              subtitle: { type: Type.STRING },
-              docType: { type: Type.STRING },
-              executiveSummary: { type: Type.STRING },
-              sections: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    heading: { type: Type.STRING },
-                    body: { type: Type.STRING },
-                    bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    table: {
-                      type: Type.OBJECT,
-                      properties: {
-                        headers: { type: Type.ARRAY, items: { type: Type.STRING } },
-                        rows: { type: Type.ARRAY, items: { type: Type.ARRAY, items: { type: Type.STRING } } },
-                      },
-                    },
-                    chart: {
-                      type: Type.OBJECT,
-                      properties: {
-                        title: { type: Type.STRING },
-                        labels: { type: Type.ARRAY, items: { type: Type.STRING } },
-                        values: { type: Type.ARRAY, items: { type: Type.NUMBER } },
-                        unit: { type: Type.STRING },
-                      },
-                    },
-                  },
-                },
-              },
-            },
-          },
-        },
-      }),
-    );
-
-    const docSpec = parseGeminiJson<DocumentSpec>(response.text, {
-      title: prompt.trim().slice(0, 80),
-      sections: [],
+    const { document: docSpec, sources, searchQuery } = await generateResearchedDocumentSpec({
+      prompt: prompt.trim(),
+      format: safeFormat,
+      language,
+      pageTarget,
+      contextText,
+      useWebSearch,
     });
-    if (!Array.isArray(docSpec.sections)) docSpec.sections = [];
-    docSpec.language = language || 'en';
 
     const buffer = safeFormat === 'docx' ? await generateDocxBuffer(docSpec) : await generatePdfBuffer(docSpec);
     const safeSlug =
@@ -1049,6 +1206,8 @@ app.post('/api/direct/generate', optionalAuth, async (req, res) => {
       sizeBytes: buffer.length,
       fileBase64: buffer.toString('base64'),
       document: docSpec,
+      sources,
+      searchQuery,
     });
   } catch (err) {
     const formatted = formatGeminiError(err);
@@ -1124,9 +1283,7 @@ app.post('/api/files/analyze', optionalAuth, async (req, res) => {
         contents: { parts },
         config: {
           systemInstruction: `You are LUNA File Analysis Engine. Language: ${language || 'auto'}. Preserve original document context and clearly distinguish directly extracted facts from external background context.`,
-          ...(m === 'gemini-4-hydrogen'
-            ? { thinkingConfig: { thinkingLevel: resolveThinkingLevel('LOW') } }
-            : {}),
+          ...buildThinkingConfig(m, 'LOW'),
         },
       }),
     );
@@ -1157,7 +1314,7 @@ app.post('/api/gemini/image', optionalAuth, async (req, res) => {
         ai.models.generateContent({
           model: m,
           contents: `Enhance this image generation prompt with vivid lighting, composition, lens/material detail, and atmosphere. Return only the enhanced prompt:\n\n${prompt || ''}`,
-          config: m === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel: resolveThinkingLevel('MINIMAL') } } : undefined,
+          config: buildThinkingConfig(m, 'MINIMAL'),
         }),
       );
       res.json({ enhancedPrompt: (response.text || '').trim() });
@@ -1178,7 +1335,7 @@ app.post('/api/gemini/image', optionalAuth, async (req, res) => {
               { text: prompt || 'Describe this image in detail, including composition, subjects, text, and style.' },
             ],
           },
-          config: m === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel: resolveThinkingLevel('LOW') } } : undefined,
+          config: buildThinkingConfig(m, 'LOW'),
         }),
       );
       res.json({ analysis: (response.text || '').trim() });
@@ -1197,7 +1354,7 @@ app.post('/api/gemini/image', optionalAuth, async (req, res) => {
         ai.models.generateContent({
           model: m,
           contents: `Create a high-craft, layered, editorial-grade SVG illustration for: "${prompt || 'Abstract geometric moon landscape'}". Use viewBox="${viewBox}". Include clean gradients, rich geometric layers, and balanced composition. Return ONLY valid raw <svg ...>...</svg> markup with no markdown fences.`,
-          config: m === 'gemini-4-hydrogen' ? { thinkingConfig: { thinkingLevel: resolveThinkingLevel('MINIMAL') } } : undefined,
+          config: buildThinkingConfig(m, 'MINIMAL'),
         }),
       );
       const raw = (response.text || '').trim();

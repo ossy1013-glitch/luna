@@ -383,7 +383,7 @@ export default function App() {
       id: assistantMsgId,
       conversationId: convId,
       role: 'assistant',
-      content: `Generating your **${formatLabel}** file directly...`,
+      content: `Searching live sources and generating your **${formatLabel}** file directly...`,
       model,
       createdAt: Date.now(),
     };
@@ -412,10 +412,16 @@ export default function App() {
         format,
         language: preferences.language,
         contextText: contextText || undefined,
+        useWebSearch: true,
         autoDownload: true,
       });
 
-      finalText = `Generated **${generatedFile.filename}** (${formatLabel}) and started the download.\n\n${generatedFile.summary}`;
+      const sourceNote =
+        generatedFile.sources && generatedFile.sources.length > 0
+          ? ` Researched across ${generatedFile.sources.length} live web sources (embedded in the file).`
+          : '';
+
+      finalText = `Generated **${generatedFile.filename}** (${formatLabel}) and started the download.${sourceNote}\n\n${generatedFile.summary}`;
 
       if (isVerifiedCloud && firebaseUser) {
         await saveArtifactRecord(
@@ -441,6 +447,7 @@ export default function App() {
     const finalAssistantMsg: ChatMessage = {
       ...placeholderAssistant,
       content: finalText,
+      citations: generatedFile?.sources,
       generatedFile,
     };
 

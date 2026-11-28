@@ -439,6 +439,9 @@ export function ChatWorkspace({
                                 <div className="text-[11px] text-[#777386] dark:text-[#92909F] truncate">
                                   {msg.generatedFile.summary} ·{' '}
                                   {Math.max(1, Math.round(msg.generatedFile.sizeBytes / 1024))} KB
+                                  {msg.generatedFile.sources && msg.generatedFile.sources.length > 0
+                                    ? ` · ${msg.generatedFile.sources.length} web sources`
+                                    : ''}
                                 </div>
                               </div>
                             </div>

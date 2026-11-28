@@ -50,6 +50,35 @@ export function resolveThinkingLevel(level?: string): ThinkingLevel {
   }
 }
 
+export function buildThinkingConfig(
+  modelId: string,
+  requestedLevel?: string,
+): { thinkingConfig: { thinkingLevel: ThinkingLevel } } | Record<string, never> {
+  const upper = (requestedLevel || '').toUpperCase();
+  if (modelId === 'gemini-4-hydrogen') {
+    const safeLevel =
+      upper === 'MEDIUM'
+        ? ThinkingLevel.MEDIUM
+        : upper === 'HIGH'
+          ? ThinkingLevel.HIGH
+          : upper === 'XHIGH'
+            ? ThinkingLevel.XHIGH
+            : ThinkingLevel.LOW;
+    return { thinkingConfig: { thinkingLevel: safeLevel } };
+  }
+  // gemini-3.1-flash-lite defaults to MINIMAL and does not support XHIGH
+  if (!upper || upper === 'MINIMAL') {
+    return {};
+  }
+  const safeLiteLevel =
+    upper === 'LOW'
+      ? ThinkingLevel.LOW
+      : upper === 'MEDIUM'
+        ? ThinkingLevel.MEDIUM
+        : ThinkingLevel.HIGH;
+  return { thinkingConfig: { thinkingLevel: safeLiteLevel } };
+}
+
 function isTransientError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : String(err);
   return (

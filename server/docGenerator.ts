@@ -43,6 +43,7 @@ export interface DocumentSpec {
   docType?: string;
   executiveSummary?: string;
   sections: DocumentSection[];
+  sources?: Array<{ title: string; uri: string }>;
 }
 
 export interface SpreadsheetSheetSpec {
@@ -87,6 +88,7 @@ export interface PresentationSpec {
   theme: 'corporate' | 'academic' | 'minimalist' | 'modern' | 'creative' | 'educational' | 'scientific';
   language?: string;
   slides: SlideSpec[];
+  sources?: Array<{ title: string; uri: string }>;
 }
 
 function hasArabic(text: string): boolean {
@@ -194,9 +196,9 @@ export async function generatePdfBuffer(spec: DocumentSpec): Promise<Buffer> {
         doc.addPage();
       }
 
-      doc.font(boldFont).fontSize(14).fillColor(ink).text(`${i + 1}. ${sec.heading}`, { align });
+      doc.font(boldFont).fontSize(14).fillColor(ink).text(`${i + 1}. ${sec.heading || 'Section'}`, { align });
       doc.moveDown(0.4);
-      doc.font(regularFont).fontSize(10.5).fillColor(ink).text(sec.body, { align, lineGap: 4 });
+      doc.font(regularFont).fontSize(10.5).fillColor(ink).text(sec.body || '', { align, lineGap: 4 });
       doc.moveDown(0.5);
 
       if (sec.bullets && sec.bullets.length > 0) {
@@ -211,7 +213,7 @@ export async function generatePdfBuffer(spec: DocumentSpec): Promise<Buffer> {
         doc.moveDown(0.5);
       }
 
-      if (sec.table && sec.table.headers.length > 0 && sec.table.rows.length > 0) {
+      if (sec.table && sec.table.headers?.length > 0 && sec.table.rows?.length > 0) {
         if (doc.y > doc.page.height - 160) doc.addPage();
         const colCount = sec.table.headers.length;
         const tableWidth = doc.page.width - 108;
@@ -254,7 +256,7 @@ export async function generatePdfBuffer(spec: DocumentSpec): Promise<Buffer> {
         doc.y = currentY + 12;
       }
 
-      if (sec.chart && sec.chart.labels.length > 0 && sec.chart.values.length > 0) {
+      if (sec.chart && sec.chart.labels?.length > 0 && sec.chart.values?.length > 0) {
         if (doc.y > doc.page.height - 180) doc.addPage();
         const chartX = 54;
         const chartY = doc.y + 6;
@@ -384,13 +386,13 @@ export async function generateDocxBuffer(spec: DocumentSpec): Promise<Buffer> {
         alignment: align,
         bidirectional: isRtl,
         spacing: { before: 280, after: 120 },
-        children: [new TextRun({ text: `${idx + 1}. ${sec.heading}`, bold: true, color: '17151F' })],
+        children: [new TextRun({ text: `${idx + 1}. ${sec.heading || 'Section'}`, bold: true, color: '17151F' })],
       }),
       new Paragraph({
         alignment: align,
         bidirectional: isRtl,
         spacing: { after: 140 },
-        children: [new TextRun({ text: sec.body, size: 22 })],
+        children: [new TextRun({ text: sec.body || '', size: 22 })],
       }),
     );
 
@@ -408,7 +410,7 @@ export async function generateDocxBuffer(spec: DocumentSpec): Promise<Buffer> {
       }
     }
 
-    if (sec.table && sec.table.headers.length > 0) {
+    if (sec.table && sec.table.headers?.length > 0) {
       const headerRow = new TableRow({
         tableHeader: true,
         children: sec.table.headers.map(
@@ -684,7 +686,7 @@ export async function generatePptxBuffer(deck: PresentationSpec): Promise<Buffer
         });
       }
 
-      if (s.layout === 'chart-data' && s.chart && s.chart.labels.length > 0) {
+      if (s.layout === 'chart-data' && s.chart && s.chart.labels?.length > 0 && s.chart.values?.length > 0) {
         const chartType =
           s.chart.type === 'pie'
             ? pptx.ChartType.pie

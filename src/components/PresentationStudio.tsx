@@ -45,6 +45,7 @@ export function PresentationStudio({
   const [slideCount, setSlideCount] = useState(7);
   const [theme, setTheme] = useState<PresentationSpec['theme']>('modern');
   const [autoDownload, setAutoDownload] = useState(true);
+  const [useWebSearch, setUseWebSearch] = useState(true);
   const [deck, setDeck] = useState<PresentationSpec | null>(null);
   const [selectedSlideIdx, setSelectedSlideIdx] = useState(0);
   const [planning, setPlanning] = useState(false);
@@ -96,7 +97,7 @@ export function PresentationStudio({
       const res = await fetch('/api/presentations/plan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ topic, audience, objective, slideCount, theme, language }),
+        body: JSON.stringify({ topic, audience, objective, slideCount, theme, language, useWebSearch }),
       });
       const data = await res.json().catch(() => ({} as Record<string, unknown>));
       if (!res.ok) throw new Error((data.error as string) || 'Failed to plan presentation.');
@@ -263,6 +264,15 @@ export function PresentationStudio({
               <label className="inline-flex items-center gap-1.5 text-xs text-[#777386] dark:text-[#92909F] cursor-pointer px-1">
                 <input
                   type="checkbox"
+                  checked={useWebSearch}
+                  onChange={(e) => setUseWebSearch(e.target.checked)}
+                  className="accent-[#8057DC]"
+                />
+                <span>Web facts</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#777386] dark:text-[#92909F] cursor-pointer px-1">
+                <input
+                  type="checkbox"
                   checked={autoDownload}
                   onChange={(e) => setAutoDownload(e.target.checked)}
                   className="accent-[#8057DC]"
@@ -278,7 +288,9 @@ export function PresentationStudio({
                 {planning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Layers className="w-3.5 h-3.5" />}
                 <span>
                   {planning
-                    ? 'Building Deck...'
+                    ? useWebSearch
+                      ? 'Searching & Building...'
+                      : 'Building Deck...'
                     : autoDownload
                       ? 'Generate & Download .PPTX'
                       : 'Plan & Build Slides'}

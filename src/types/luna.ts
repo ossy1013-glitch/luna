@@ -21,6 +21,7 @@ export interface GeneratedChatFile {
   title: string;
   sizeBytes: number;
   summary: string;
+  sources?: Citation[];
   documentSpec?: DocumentSpec;
   presentationSpec?: PresentationSpec;
 }
@@ -157,6 +158,7 @@ export interface DocumentSpec {
   docType?: string;
   executiveSummary?: string;
   sections: DocumentSection[];
+  sources?: Citation[];
 }
 
 export interface SpreadsheetSpec {
@@ -198,6 +200,7 @@ export interface PresentationSpec {
   theme: 'corporate' | 'academic' | 'minimalist' | 'modern' | 'creative' | 'educational' | 'scientific';
   language?: string;
   slides: SlideSpec[];
+  sources?: Citation[];
 }
 
 export interface GeneratedArtifact {

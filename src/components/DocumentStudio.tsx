@@ -23,6 +23,7 @@ export function DocumentStudio({
   const [prompt, setPrompt] = useState('');
   const [pageTarget, setPageTarget] = useState(6);
   const [autoDownload, setAutoDownload] = useState(true);
+  const [useWebSearch, setUseWebSearch] = useState(true);
   const [docSpec, setDocSpec] = useState<DocumentSpec | null>(null);
   const [sheetSpec, setSheetSpec] = useState<SpreadsheetSpec | null>(null);
   const [planning, setPlanning] = useState(false);
@@ -81,7 +82,7 @@ export function DocumentStudio({
       const res = await fetch('/api/documents/plan', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt, format, language, pageTarget }),
+        body: JSON.stringify({ prompt, format, language, pageTarget, useWebSearch }),
       });
       const data = await res.json().catch(() => ({} as Record<string, unknown>));
       if (!res.ok) throw new Error((data.error as string) || 'Failed to generate document plan.');
@@ -219,6 +220,16 @@ export function DocumentStudio({
               <label className="inline-flex items-center gap-1.5 text-xs text-[#777386] dark:text-[#92909F] cursor-pointer">
                 <input
                   type="checkbox"
+                  checked={useWebSearch}
+                  onChange={(e) => setUseWebSearch(e.target.checked)}
+                  className="accent-[#8057DC]"
+                />
+                <span>Search web facts</span>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#777386] dark:text-[#92909F] cursor-pointer">
+                <input
+                  type="checkbox"
                   checked={autoDownload}
                   onChange={(e) => setAutoDownload(e.target.checked)}
                   className="accent-[#8057DC]"
@@ -235,7 +246,9 @@ export function DocumentStudio({
                 {planning ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileText className="w-4 h-4" />}
                 <span>
                   {planning
-                    ? 'Generating...'
+                    ? useWebSearch
+                      ? 'Searching & Generating...'
+                      : 'Generating...'
                     : autoDownload
                       ? `Generate & Download .${format.toUpperCase()}`
                       : 'Generate Preview'}
@@ -317,6 +330,15 @@ export function DocumentStudio({
                     rows={4}
                     className="w-full bg-transparent text-sm leading-relaxed text-[#777386] dark:text-[#C5C3D1] focus:outline-none"
                   />
+                  {Array.isArray(sec.bullets) && sec.bullets.length > 0 && (
+                    <ul className="list-disc ps-5 space-y-1 text-xs text-[#777386] dark:text-[#C5C3D1]">
+                      {sec.bullets.map((b, bi) => (
+                        <li key={bi} className="break-words">
+                          {b}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   {sec.table && (sec.table.headers || []).length > 0 && (
                     <div className="overflow-x-auto rounded-lg border border-[#E4E1EE] dark:border-[#292936]">
                       <table className="w-full text-xs">
