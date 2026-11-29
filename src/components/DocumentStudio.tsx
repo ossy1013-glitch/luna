@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, FileSpreadsheet, FileText, Loader2 } from 'lucide-react';
+import { Download, FileSpreadsheet, FileText, Loader2, X } from 'lucide-react';
 import { makeSafeId, saveArtifactRecord } from '../lib/firebase';
 import { triggerBlobDownload } from '../lib/exportHelper';
 import type { DocumentSpec, GeneratedArtifact, LanguageCode, SpreadsheetSpec } from '../types/luna';
@@ -224,7 +224,7 @@ export function DocumentStudio({
                   onChange={(e) => setUseWebSearch(e.target.checked)}
                   className="accent-[#8057DC]"
                 />
-                <span>Search web facts</span>
+                <span>{format === 'pdf' ? 'Search web facts & images' : 'Search web facts'}</span>
               </label>
 
               <label className="inline-flex items-center gap-1.5 text-xs text-[#777386] dark:text-[#92909F] cursor-pointer">
@@ -338,6 +338,40 @@ export function DocumentStudio({
                         </li>
                       ))}
                     </ul>
+                  )}
+                  {format === 'pdf' && sec.image?.imageUrl && (
+                    <div className="inline-flex flex-col gap-1.5 w-44 rounded-lg border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] p-1.5 relative group">
+                      <button
+                        type="button"
+                        title="Remove image"
+                        onClick={() => {
+                          const next = [...(docSpec.sections || [])];
+                          next[idx] = { ...sec, image: undefined };
+                          setDocSpec({ ...docSpec, sections: next });
+                        }}
+                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center opacity-80 hover:opacity-100"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                      <img
+                        src={sec.image.thumbnailUrl || sec.image.imageUrl}
+                        alt={sec.image.caption || sec.heading}
+                        onError={(e) => {
+                          const el = e.currentTarget;
+                          if (sec.image?.imageUrl && el.src !== sec.image.imageUrl) {
+                            el.src = sec.image.imageUrl;
+                          } else {
+                            el.style.display = 'none';
+                          }
+                        }}
+                        className="w-full h-24 object-cover rounded"
+                      />
+                      {sec.image.caption && (
+                        <span className="text-[11px] text-[#777386] dark:text-[#92909F] truncate">
+                          {sec.image.caption}
+                        </span>
+                      )}
+                    </div>
                   )}
                   {sec.table && (sec.table.headers || []).length > 0 && (
                     <div className="overflow-x-auto rounded-lg border border-[#E4E1EE] dark:border-[#292936]">

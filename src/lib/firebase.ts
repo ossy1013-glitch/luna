@@ -38,6 +38,7 @@ import type {
   ExecutionPlan,
   GeneratedArtifact,
   ProjectFile,
+  PublishedSite,
   UserPreferences,
   UserProfile,
 } from '../types/luna';
@@ -680,5 +681,116 @@ export async function listUsersForAdmin(): Promise<UserProfile[]> {
     return snap.docs.map((d) => d.data() as UserProfile);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'users');
+  }
+}
+
+export function subscribePublishedSites(
+  uid: string,
+  onData: (sites: PublishedSite[]) => void,
+): Unsubscribe {
+  const q = query(collection(db, 'published_sites'), where('userId', '==', uid), limit(30));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const sorted = snap.docs
+        .map((d) => d.data() as PublishedSite)
+        .sort((a, b) => toTimestampMillis(b.updatedAt) - toTimestampMillis(a.updatedAt));
+      onData(sorted);
+    },
+    (error) => logFirestoreError(error, OperationType.LIST, 'published_sites'),
+  );
+}
+
+export async function checkSiteSlugAvailability(
+  rawSlug: string,
+  uid?: string | null,
+): Promise<{ available: boolean; ownedByCurrentUser: boolean }> {
+  const slug = rawSlug.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/^-+|-+$/g, '').slice(0, 64);
+  if (slug.length < 3) return { available: false, ownedByCurrentUser: false };
+  try {
+    const snap = await getDoc(doc(db, 'published_sites', slug));
+    if (!snap.exists()) return { available: true, ownedByCurrentUser: false };
+    const data = snap.data() as PublishedSite;
+    const owned = Boolean(uid && data.userId === uid);
+    return { available: owned, ownedByCurrentUser: owned };
+  } catch {
+    return { available: true, ownedByCurrentUser: false };
+  }
+}
+
+export async function savePublishedSiteRecord(site: PublishedSite, uid: string): Promise<void> {
+  const cleanSlug = site.slug
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64);
+  if (!/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(cleanSlug)) {
+    throw new Error('Site slug must be 3-64 characters of lowercase letters, numbers, and hyphens.');
+  }
+
+  const cleanDomain = (site.customDomain || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '')
+    .slice(0, 120);
+  if (cleanDomain && !/^[a-z0-9][a-z0-9.-]{1,116}\.[a-z]{2,12}$/.test(cleanDomain)) {
+    throw new Error('Custom domain must be a valid domain name such as example.com.');
+  }
+
+  const cleanFiles = site.files.slice(0, 16).map((f) => ({
+    path: String(f.path || 'index.html').replace(/^\/+/, '').slice(0, 120),
+    language: f.language || 'html',
+    content: String(f.content || '').slice(0, 180000),
+  }));
+  if (cleanFiles.length === 0) {
+    throw new Error('Website must contain at least one file.');
+  }
+
+  const path = `published_sites/${cleanSlug}`;
+  const ref = doc(db, 'published_sites', cleanSlug);
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as PublishedSite;
+      if (existingData.userId && existingData.userId !== uid) {
+        throw new Error(`The URL slug "${cleanSlug}" is already claimed by another creator. Try a slightly different name.`);
+      }
+      await updateDoc(ref, {
+        title: (site.title || cleanSlug).slice(0, 140),
+        description: (site.description || '').slice(0, 500),
+        customDomain: cleanDomain,
+        siteType: (site.siteType || 'website').slice(0, 40),
+        files: cleanFiles,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        slug: cleanSlug,
+        userId: uid,
+        title: (site.title || cleanSlug).slice(0, 140),
+        description: (site.description || '').slice(0, 500),
+        customDomain: cleanDomain,
+        siteType: (site.siteType || 'website').slice(0, 40),
+        files: cleanFiles,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('already claimed')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deletePublishedSiteRecord(slug: string): Promise<void> {
+  const path = `published_sites/${slug}`;
+  try {
+    await deleteDoc(doc(db, 'published_sites', slug));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }

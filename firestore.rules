@@ -29,6 +29,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidSiteSlug(slug) {
+      return slug is string && slug.size() >= 3 && slug.size() <= 64 && slug.matches('^[a-z0-9][a-z0-9\\-]{1,62}[a-z0-9]$');
+    }
+
     function isOwner(userId) {
       return isVerifiedUser() && request.auth.uid == userId;
     }
@@ -84,7 +88,7 @@ service cloud.firestore {
         data.id == conversationId &&
         isValidId(data.userId) &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
-        data.mode in ['chat', 'research', 'planning', 'coding', 'documents', 'presentations', 'images', 'files'] &&
+        data.mode in ['chat', 'research', 'planning', 'coding', 'websites', 'documents', 'presentations', 'images', 'files'] &&
         data.model is string && data.model.size() >= 1 && data.model.size() <= 64 &&
         data.language is string && data.language.size() >= 2 && data.language.size() <= 16 &&
         data.pinned is bool &&
@@ -145,7 +149,7 @@ service cloud.firestore {
         isValidId(data.id) &&
         data.id == artifactId &&
         isValidId(data.userId) &&
-        data.type in ['pdf', 'docx', 'xlsx', 'pptx', 'research', 'image'] &&
+        data.type in ['pdf', 'docx', 'xlsx', 'pptx', 'research', 'image', 'website'] &&
         data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
         data.summary is string && data.summary.size() <= 2000 &&
         data.metadata is map &&
@@ -163,6 +167,25 @@ service cloud.firestore {
         data.objective is string && data.objective.size() >= 1 && data.objective.size() <= 2000 &&
         data.status in ['draft', 'approved', 'executing', 'completed', 'failed'] &&
         data.tasks is list && data.tasks.size() <= 25 && (data.tasks.size() == 0 || data.tasks[0] is map) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPublishedSite(data, siteSlug) {
+      return data.keys().hasAll(['slug', 'userId', 'title', 'description', 'files', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['slug', 'userId', 'title', 'description', 'customDomain', 'siteType', 'files', 'createdAt', 'updatedAt']) &&
+        isValidSiteSlug(data.slug) &&
+        data.slug == siteSlug &&
+        isValidId(data.userId) &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.description is string && data.description.size() <= 500 &&
+        (!('customDomain' in data) || (
+          data.customDomain is string &&
+          data.customDomain.size() <= 120 &&
+          (data.customDomain.size() == 0 || data.customDomain.matches('^[a-z0-9][a-z0-9.\\-]{1,116}\\.[a-z]{2,12}$'))
+        )) &&
+        (!('siteType' in data) || (data.siteType is string && data.siteType.size() <= 40)) &&
+        data.files is list && data.files.size() >= 1 && data.files.size() <= 16 && data.files[0] is map &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -368,6 +391,31 @@ service cloud.firestore {
           )
         );
       allow delete: if isValidId(planId) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // Published Websites collection (Public static site files only, zero PII; writes strictly owner-scoped)
+    match /published_sites/{siteSlug} {
+      allow get: if isValidSiteSlug(siteSlug);
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidSiteSlug(siteSlug) &&
+        isVerifiedUser() &&
+        isValidPublishedSite(incoming(), siteSlug) &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidSiteSlug(siteSlug) &&
+        isVerifiedUser() &&
+        isValidPublishedSite(incoming(), siteSlug) &&
+        incoming().slug == existing().slug &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          isAdmin() || (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'customDomain', 'siteType', 'files', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidSiteSlug(siteSlug) && isVerifiedUser() && (existing().userId == request.auth.uid || isAdmin());
     }
   }
 }

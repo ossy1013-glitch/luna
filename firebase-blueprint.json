@@ -98,7 +98,7 @@
         },
         "mode": {
           "type": "string",
-          "enum": ["chat", "research", "planning", "coding", "documents", "presentations", "images", "files"]
+          "enum": ["chat", "research", "planning", "coding", "websites", "documents", "presentations", "images", "files"]
         },
         "model": {
           "type": "string",
@@ -293,7 +293,7 @@
         },
         "type": {
           "type": "string",
-          "enum": ["pdf", "docx", "xlsx", "pptx", "research", "image"]
+          "enum": ["pdf", "docx", "xlsx", "pptx", "research", "image", "website"]
         },
         "title": {
           "type": "string",
@@ -364,6 +364,55 @@
         }
       },
       "required": ["id", "userId", "title", "objective", "status", "tasks", "createdAt", "updatedAt"]
+    },
+    "PublishedSite": {
+      "title": "PublishedSite",
+      "description": "A multi-page website built and published via LUNA Website Builder (contains public HTML/CSS/JS files only, no PII).",
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9\\-]{1,62}[a-z0-9]$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "customDomain": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "siteType": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "files": {
+          "type": "array",
+          "description": "Bounded list of website files (path, language, content)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["slug", "userId", "title", "description", "files", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -398,6 +447,10 @@
     "/plans/{planId}": {
       "schema": { "$ref": "#/entities/ExecutionPlan" },
       "description": "Structured plans created in LUNA Planning Mode."
+    },
+    "/published_sites/{siteSlug}": {
+      "schema": { "$ref": "#/entities/PublishedSite" },
+      "description": "Publicly hosted multi-page websites built in LUNA Website Builder."
     }
   }
 }

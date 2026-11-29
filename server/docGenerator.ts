@@ -18,6 +18,10 @@ import {
 import ExcelJS from 'exceljs';
 import PptxGenJS from 'pptxgenjs';
 import fs from 'node:fs';
+import path from 'node:path';
+import { fetchSafeRasterImage, searchWebImages } from './webSearch.ts';
+
+const LUNA_LOGO_PATH = path.resolve(process.cwd(), 'public/assets/aistudio/image_a7b9ab2_ec3b84c0.jpg');
 
 export interface DocumentSection {
   heading: string;
@@ -32,6 +36,12 @@ export interface DocumentSection {
     labels: string[];
     values: number[];
     unit?: string;
+  };
+  image?: {
+    imageUrl: string;
+    thumbnailUrl?: string;
+    caption?: string;
+    sourceUrl?: string;
   };
 }
 
@@ -100,7 +110,86 @@ const FONT_BOLD_LATIN = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
 const FONT_ARABIC_REGULAR = '/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf';
 const FONT_ARABIC_BOLD = '/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf';
 
+interface ResolvedSectionImage {
+  buffer: Buffer;
+  caption: string;
+}
+
+async function resolvePdfSectionImages(spec: DocumentSpec): Promise<Map<number, ResolvedSectionImage>> {
+  const imageMap = new Map<number, ResolvedSectionImage>();
+  const sections = Array.isArray(spec.sections) ? spec.sections : [];
+  if (sections.length === 0) return imageMap;
+
+  const candidates: Array<{
+    sectionIndex: number;
+    imageUrl: string;
+    thumbnailUrl?: string;
+    caption: string;
+  }> = [];
+
+  sections.forEach((sec, idx) => {
+    if (
+      sec.image?.imageUrl &&
+      !/sources|references|citations|المصادر|المراجع/i.test(sec.heading || '')
+    ) {
+      candidates.push({
+        sectionIndex: idx,
+        imageUrl: sec.image.imageUrl,
+        thumbnailUrl: sec.image.thumbnailUrl,
+        caption: sec.image.caption || sec.heading || spec.title,
+      });
+    }
+  });
+
+  // Auto-discover compact web images when sections don't already specify images
+  if (candidates.length === 0 && spec.title) {
+    const webImgs = await searchWebImages(spec.title, 6).catch(() => []);
+    const targetIndices = sections
+      .map((s, idx) => ({ s, idx }))
+      .filter(({ s }) => !/sources|references|citations|المصادر|المراجع/i.test(s.heading || ''))
+      .map(({ idx }) => idx)
+      .slice(0, 3);
+
+    targetIndices.forEach((secIdx, pos) => {
+      const img = webImgs[pos];
+      if (img) {
+        candidates.push({
+          sectionIndex: secIdx,
+          imageUrl: img.imageUrl,
+          thumbnailUrl: img.thumbnailUrl,
+          caption: img.title || sections[secIdx]?.heading || spec.title,
+        });
+      }
+    });
+  }
+
+  const limited = candidates.slice(0, 3);
+  if (limited.length === 0) return imageMap;
+
+  const settled = await Promise.allSettled(
+    limited.map(async (item) => {
+      const buffer = await fetchSafeRasterImage(item.imageUrl, item.thumbnailUrl);
+      return buffer ? { sectionIndex: item.sectionIndex, buffer, caption: item.caption } : null;
+    }),
+  );
+
+  for (const res of settled) {
+    if (res.status === 'fulfilled' && res.value) {
+      imageMap.set(res.value.sectionIndex, {
+        buffer: res.value.buffer,
+        caption: res.value.caption,
+      });
+    }
+  }
+
+  return imageMap;
+}
+
 export async function generatePdfBuffer(spec: DocumentSpec): Promise<Buffer> {
+  const sectionImages = await resolvePdfSectionImages(spec).catch(
+    () => new Map<number, ResolvedSectionImage>(),
+  );
+
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
       size: 'A4',
@@ -139,17 +228,30 @@ export async function generatePdfBuffer(spec: DocumentSpec): Promise<Buffer> {
     const border = '#E4E1EE';
 
     // Cover / Top Brand Banner
-    doc.rect(0, 0, doc.page.width, 130).fill('#09090D');
-    // Minimalist LUNA Crescent + L icon
-    doc.save();
-    doc.translate(54, 34);
-    doc.circle(22, 22, 16).fill(accent);
-    doc.circle(27, 19, 13).fill('#09090D');
-    doc.lineWidth(3).strokeColor('#F7F6FA').moveTo(19, 14).lineTo(19, 28).lineTo(29, 28).stroke();
-    doc.restore();
-
-    doc.font(boldFont).fontSize(12).fillColor('#F7F6FA').text('LUNA AI', 102, 42);
-    doc.font(regularFont).fontSize(9).fillColor('#92909F').text('Intelligence Without Limits', 102, 58);
+    doc.rect(0, 0, doc.page.width, 130).fill('#07111F');
+    if (fs.existsSync(LUNA_LOGO_PATH)) {
+      try {
+        doc.save();
+        doc.roundedRect(54, 30, 126, 70, 6).clip();
+        doc.image(LUNA_LOGO_PATH, 54, 30, { width: 126, height: 70 });
+        doc.restore();
+        doc.font(boldFont).fontSize(12).fillColor('#F7F6FA').text('LUNA AI', 194, 46);
+        doc.font(regularFont).fontSize(9).fillColor('#94A3B8').text('Intelligence Without Limits', 194, 62);
+      } catch {
+        doc.restore();
+        doc.font(boldFont).fontSize(12).fillColor('#F7F6FA').text('LUNA AI', 54, 42);
+        doc.font(regularFont).fontSize(9).fillColor('#94A3B8').text('Intelligence Without Limits', 54, 58);
+      }
+    } else {
+      doc.save();
+      doc.translate(54, 34);
+      doc.circle(22, 22, 16).fill(accent);
+      doc.circle(27, 19, 13).fill('#07111F');
+      doc.lineWidth(3).strokeColor('#F7F6FA').moveTo(19, 14).lineTo(19, 28).lineTo(29, 28).stroke();
+      doc.restore();
+      doc.font(boldFont).fontSize(12).fillColor('#F7F6FA').text('LUNA AI', 102, 42);
+      doc.font(regularFont).fontSize(9).fillColor('#92909F').text('Intelligence Without Limits', 102, 58);
+    }
 
     doc.y = 160;
     doc.font(boldFont).fontSize(24).fillColor(ink).text(spec.title, { align });
@@ -203,7 +305,7 @@ export async function generatePdfBuffer(spec: DocumentSpec): Promise<Buffer> {
 
       if (sec.bullets && sec.bullets.length > 0) {
         for (const bullet of sec.bullets) {
-          if (doc.y > doc.page.height - 80) doc.addPage();
+          if (doc.y > doc.page.height - 85) doc.addPage();
           doc
             .font(regularFont)
             .fontSize(10)
@@ -211,6 +313,40 @@ export async function generatePdfBuffer(spec: DocumentSpec): Promise<Buffer> {
             .text(`•  ${bullet}`, { align, indent: 12, lineGap: 3 });
         }
         doc.moveDown(0.5);
+      }
+
+      const secImg = sectionImages.get(i);
+      if (secImg) {
+        const boxW = 216;
+        const boxH = 128;
+        if (doc.y > doc.page.height - (boxH + 72)) {
+          doc.addPage();
+        }
+        const boxX = isArabicDoc ? doc.page.width - 54 - boxW : 54;
+        const boxY = doc.y + 4;
+        try {
+          doc.save();
+          doc.roundedRect(boxX, boxY, boxW, boxH, 6).fillAndStroke('#FAF9FC', border);
+          doc.image(secImg.buffer, boxX + 6, boxY + 6, {
+            fit: [boxW - 12, boxH - 26],
+            align: 'center',
+            valign: 'center',
+          });
+          doc
+            .font(regularFont)
+            .fontSize(7.5)
+            .fillColor(muted)
+            .text(secImg.caption.slice(0, 62), boxX + 8, boxY + boxH - 16, {
+              width: boxW - 16,
+              align: 'center',
+              ellipsis: true,
+              lineBreak: false,
+            });
+          doc.restore();
+          doc.y = boxY + boxH + 10;
+        } catch {
+          doc.restore();
+        }
       }
 
       if (sec.table && sec.table.headers?.length > 0 && sec.table.rows?.length > 0) {
@@ -295,11 +431,37 @@ export async function generatePdfBuffer(spec: DocumentSpec): Promise<Buffer> {
       doc.moveDown(0.7);
     }
 
-    // Headers & Footers with page numbering on every page
+    // Headers & Footers with page numbering on every page + Page 1 "Made by LUNA" bottom bar
     const range = doc.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       doc.switchToPage(i);
-      if (i > 0) {
+      const savedBottomMargin = doc.page.margins.bottom;
+      doc.page.margins.bottom = 0;
+
+      if (i === 0) {
+        const barH = 34;
+        const barY = doc.page.height - barH;
+        doc.rect(0, barY, doc.page.width, barH).fill('#09090D');
+        doc.rect(0, barY, doc.page.width, 2.5).fill(accent);
+        doc
+          .font(boldFont)
+          .fontSize(8.5)
+          .fillColor('#FFFFFF')
+          .text('Made by LUNA', 54, barY + 13, {
+            width: 240,
+            align: 'left',
+            lineBreak: false,
+          });
+        doc
+          .font(regularFont)
+          .fontSize(8)
+          .fillColor('#B8A0FF')
+          .text(`Page 1 of ${range.count}`, 54, barY + 13, {
+            width: doc.page.width - 108,
+            align: 'right',
+            lineBreak: false,
+          });
+      } else {
         doc
           .font(regularFont)
           .fontSize(8)
@@ -307,16 +469,20 @@ export async function generatePdfBuffer(spec: DocumentSpec): Promise<Buffer> {
           .text(`LUNA AI  ·  ${spec.title.slice(0, 60)}`, 54, 24, {
             width: doc.page.width - 108,
             align: 'left',
+            lineBreak: false,
+          });
+        doc
+          .font(regularFont)
+          .fontSize(8)
+          .fillColor(muted)
+          .text(`Page ${i + 1} of ${range.count}`, 54, doc.page.height - 34, {
+            width: doc.page.width - 108,
+            align: 'right',
+            lineBreak: false,
           });
       }
-      doc
-        .font(regularFont)
-        .fontSize(8)
-        .fillColor(muted)
-        .text(`Page ${i + 1} of ${range.count}`, 54, doc.page.height - 34, {
-          width: doc.page.width - 108,
-          align: 'right',
-        });
+
+      doc.page.margins.bottom = savedBottomMargin;
     }
 
     doc.end();
@@ -615,13 +781,23 @@ export async function generatePptxBuffer(deck: PresentationSpec): Promise<Buffer
     });
 
     if (isCover) {
-      slide.addShape(pptx.ShapeType.ellipse, {
-        x: 10.6,
-        y: 1.2,
-        w: 2.1,
-        h: 2.1,
-        fill: { color: palette.accent, transparency: 82 },
-      });
+      if (fs.existsSync(LUNA_LOGO_PATH)) {
+        slide.addImage({
+          path: LUNA_LOGO_PATH,
+          x: 10.2,
+          y: 0.45,
+          w: 2.55,
+          h: 1.39,
+        });
+      } else {
+        slide.addShape(pptx.ShapeType.ellipse, {
+          x: 10.6,
+          y: 1.2,
+          w: 2.1,
+          h: 2.1,
+          fill: { color: palette.accent, transparency: 82 },
+        });
+      }
       slide.addText('LUNA AI', {
         x: 0.9,
         y: 0.85,

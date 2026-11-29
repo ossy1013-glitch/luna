@@ -78,7 +78,7 @@ export function ImageStudio({ uid, emailVerified, artifacts }: ImageStudioProps)
           id: makeSafeId('img'),
           prompt,
           imageUrl: data.imageUrl,
-          modelUsed: data.modelUsed || 'Vector SVG',
+          modelUsed: 'Vector SVG',
           aspectRatio,
         };
         setGallery((prev) => [item, ...prev]);
@@ -99,7 +99,7 @@ export function ImageStudio({ uid, emailVerified, artifacts }: ImageStudioProps)
           id: makeSafeId('img'),
           prompt,
           imageUrl: url,
-          modelUsed: data.modelUsed || 'gemini-3.1-flash-lite-image',
+          modelUsed: 'LUNA Image Studio',
           aspectRatio,
         }));
         setGallery((prev) => [...nextItems, ...prev]);

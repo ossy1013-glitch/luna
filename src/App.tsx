@@ -17,6 +17,7 @@ import {
   subscribeMessages,
   subscribePlans,
   subscribeProjects,
+  subscribePublishedSites,
   updateConversationRecord,
 } from './lib/firebase';
 import { detectDirectFileIntent, generateDirectFile } from './lib/exportHelper';
@@ -39,6 +40,7 @@ import type {
   GeneratedChatFile,
   LanguageCode,
   PresentationSpec,
+  PublishedSite,
   ThemeMode,
   ThinkingDepth,
   UserPreferences,
@@ -54,6 +56,9 @@ const ResearchWorkspace = lazy(() =>
 );
 const CodingAgentWorkspace = lazy(() =>
   import('./components/CodingAgentWorkspace').then((m) => ({ default: m.CodingAgentWorkspace })),
+);
+const WebsiteBuilderWorkspace = lazy(() =>
+  import('./components/WebsiteBuilderWorkspace').then((m) => ({ default: m.WebsiteBuilderWorkspace })),
 );
 const DocumentStudio = lazy(() =>
   import('./components/DocumentStudio').then((m) => ({ default: m.DocumentStudio })),
@@ -100,6 +105,7 @@ export default function App() {
   const [guestMessagesMap, setGuestMessagesMap] = useState<Record<string, ChatMessage[]>>({});
 
   const [projects, setProjects] = useState<CodingProject[]>([]);
+  const [publishedSites, setPublishedSites] = useState<PublishedSite[]>([]);
   const [plans, setPlans] = useState<ExecutionPlan[]>([]);
   const [artifacts, setArtifacts] = useState<GeneratedArtifact[]>([]);
 
@@ -172,6 +178,7 @@ export default function App() {
         setCloudConversations([]);
         setCloudMessages([]);
         setProjects([]);
+        setPublishedSites([]);
         setPlans([]);
         setArtifacts([]);
       }
@@ -186,11 +193,13 @@ export default function App() {
     const uid = firebaseUser.uid;
     const unsubConvs = subscribeConversations(uid, setCloudConversations);
     const unsubProjects = subscribeProjects(uid, setProjects);
+    const unsubSites = subscribePublishedSites(uid, setPublishedSites);
     const unsubPlans = subscribePlans(uid, setPlans);
     const unsubArtifacts = subscribeArtifacts(uid, setArtifacts);
     return () => {
       unsubConvs();
       unsubProjects();
+      unsubSites();
       unsubPlans();
       unsubArtifacts();
     };
@@ -667,6 +676,7 @@ export default function App() {
     research: labels.deepResearch,
     planning: labels.planningMode,
     coding: labels.codingAgent,
+    websites: labels.websiteBuilder,
     documents: labels.documentStudio,
     presentations: labels.presentationStudio,
     images: labels.imageStudio,
@@ -854,6 +864,15 @@ export default function App() {
                 uid={firebaseUser?.uid || null}
                 emailVerified={Boolean(firebaseUser?.emailVerified)}
                 projects={projects}
+                onRequireAuth={() => setAuthModalOpen(true)}
+              />
+            )}
+            {mode === 'websites' && (
+              <WebsiteBuilderWorkspace
+                uid={firebaseUser?.uid || null}
+                emailVerified={Boolean(firebaseUser?.emailVerified)}
+                language={preferences.language}
+                publishedSites={publishedSites}
                 onRequireAuth={() => setAuthModalOpen(true)}
               />
             )}

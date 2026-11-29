@@ -13,7 +13,7 @@ import {
   SUPPORTED_MODELS,
   withGeminiFallback,
 } from './server/gemini.ts';
-import { performLiveWebSearch } from './server/webSearch.ts';
+import { performLiveWebSearch, searchWebImages } from './server/webSearch.ts';
 import {
   optionalAuth,
   requireAdmin,
@@ -36,6 +36,18 @@ import {
   exportGoogleSlidesAsPptx,
   GoogleSlidesApiError,
 } from './server/googleSlides.ts';
+import {
+  checkDomainDns,
+  getSlugByCustomDomain,
+  isValidDomainName,
+  isValidSiteSlug,
+  normalizeCustomDomain,
+  normalizeSiteSlug,
+  removeHostedSiteCache,
+  serveHostedSiteRequest,
+  upsertHostedSiteCache,
+  type HostedSiteFile,
+} from './server/websiteHosting.ts';
 
 const PORT = 3000;
 const app = express();
@@ -554,6 +566,257 @@ app.post('/api/sandbox/run', requireAuth, (req: AuthenticatedRequest, res) => {
   res.json(result);
 });
 
+// Check real DNS status & LUNA slug availability for a desired .com domain
+app.post('/api/websites/domain-check', optionalAuth, async (req, res) => {
+  try {
+    const { domain } = req.body as { domain?: string };
+    if (!domain || !domain.trim()) {
+      res.status(400).json({ error: 'Domain name is required.' });
+      return;
+    }
+    const result = await checkDomainDns(domain);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Domain check failed.' });
+  }
+});
+
+// Full Multi-Page Website Generator (with optional live web facts & real photos)
+app.post('/api/websites/generate', optionalAuth, async (req, res) => {
+  try {
+    const { prompt, brandName, desiredDomain, siteType, language, useWebSearch } = req.body as {
+      prompt?: string;
+      brandName?: string;
+      desiredDomain?: string;
+      siteType?: string;
+      language?: string;
+      useWebSearch?: boolean;
+    };
+
+    if (!prompt || !prompt.trim()) {
+      res.status(400).json({ error: 'Website prompt is required.' });
+      return;
+    }
+
+    const shouldSearch = useWebSearch !== false;
+    const [searchBundle, webImages] = await Promise.all([
+      shouldSearch
+        ? performLiveWebSearch(`${brandName || ''} ${prompt}`, language || 'auto')
+        : Promise.resolve({ searchQuery: '', items: [], sources: [], contextText: '' }),
+      shouldSearch
+        ? searchWebImages(`${brandName || ''} ${prompt}`, 5).catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    const cleanDomain = desiredDomain ? normalizeCustomDomain(desiredDomain) : '';
+    const imageContext =
+      webImages.length > 0
+        ? `\n\nVerified Image URLs you may embed directly in <img> tags (with clean object-fit styling and alt text):\n${webImages
+            .slice(0, 4)
+            .map((img, i) => `${i + 1}. ${img.thumbnailUrl || img.imageUrl} — ${img.title}`)
+            .join('\n')}`
+        : '';
+    const factContext = searchBundle.contextText
+      ? `\n\nRelevant Web Research:\n${searchBundle.contextText.slice(0, 4000)}`
+      : '';
+
+    const systemInstruction = `You are LUNA Full-Stack Web Architect. Build a COMPLETE, modern, responsive, multi-page website (never a toy stub).
+Return valid JSON matching the schema with:
+- title: concise brand/site title
+- description: 1-sentence SEO description
+- suggestedSlug: URL-safe lowercase slug (3-48 chars, e.g. "aurora-roasters")
+- suggestedDomain: realistic .com domain (use "${cleanDomain}" if provided)
+- files: array containing ALL of:
+  1. "index.html" (complete landing page: sticky responsive navbar linking to index.html, about.html, services.html, contact.html; compelling hero section, key value cards/features, visual showcase, testimonials/stats, CTA, and clean footer noting the site brand and "Built with LUNA AI")
+  2. "about.html" (brand story, mission, team/craftsmanship, navbar + footer)
+  3. "services.html" (detailed offerings, pricing tiers or product catalog with interactive filter/selection powered by app.js, navbar + footer)
+  4. "contact.html" (interactive contact/booking form handled smoothly in app.js with instant confirmation banner, office details/FAQ, navbar + footer)
+  5. "styles.css" (polished modern responsive stylesheet with clean typography, CSS variables, mobile menu support, cards, hover transitions, accessible contrast)
+  6. "app.js" (interactive mobile nav toggle, active nav link highlight, service/pricing toggle or filter, and contact form submit handler without window.alert)
+CRITICAL RULES:
+- Every HTML page MUST reference relative assets: <link rel="stylesheet" href="styles.css" /> and <script src="app.js" defer></script>, and link between pages with relative hrefs ("index.html", "about.html", "services.html", "contact.html").
+- Language: ${language && language !== 'auto' ? language : 'match prompt language (default English)'}.`;
+
+    const userPrompt = `Build a full ${siteType || 'Business'} website.\nBrand Name: ${brandName?.trim() || 'Choose an authentic brand name'}\nDesired .com Domain: ${cleanDomain || 'Suggest a clean .com domain'}\nWebsite Brief: ${prompt.trim()}${imageContext}${factContext}`;
+
+    const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
+      ai.models.generateContent({
+        model: m,
+        contents: userPrompt,
+        config: {
+          systemInstruction,
+          ...buildThinkingConfig(m, 'LOW'),
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            required: ['title', 'description', 'suggestedSlug', 'suggestedDomain', 'files'],
+            properties: {
+              title: { type: Type.STRING },
+              description: { type: Type.STRING },
+              suggestedSlug: { type: Type.STRING },
+              suggestedDomain: { type: Type.STRING },
+              files: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  required: ['path', 'language', 'content'],
+                  properties: {
+                    path: { type: Type.STRING },
+                    language: { type: Type.STRING },
+                    content: { type: Type.STRING },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+    );
+
+    const parsed = parseGeminiJson<{
+      title?: string;
+      description?: string;
+      suggestedSlug?: string;
+      suggestedDomain?: string;
+      files?: HostedSiteFile[];
+    }>(response.text, {});
+
+    const title = (parsed.title || brandName || 'LUNA Web Studio Site').trim().slice(0, 140);
+    const domain = isValidDomainName(cleanDomain)
+      ? cleanDomain
+      : normalizeCustomDomain(parsed.suggestedDomain || `${title.replace(/\s+/g, '')}.com`);
+    const slug = normalizeSiteSlug(parsed.suggestedSlug || domain || title);
+
+    let files: HostedSiteFile[] = Array.isArray(parsed.files)
+      ? parsed.files
+          .filter((f) => f && f.path && f.content)
+          .slice(0, 14)
+          .map((f) => ({
+            path: String(f.path).replace(/^\/+/, '').slice(0, 120),
+            language:
+              f.path.endsWith('.css')
+                ? 'css'
+                : f.path.endsWith('.js')
+                  ? 'javascript'
+                  : f.path.endsWith('.json')
+                    ? 'json'
+                    : f.path.endsWith('.html')
+                      ? 'html'
+                      : 'text',
+            content: String(f.content),
+          }))
+      : [];
+
+    if (!files.some((f) => f.path.toLowerCase() === 'index.html')) {
+      files.unshift({
+        path: 'index.html',
+        language: 'html',
+        content: `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="stylesheet" href="styles.css"></head><body><main style="max-width:960px;margin:64px auto;padding:24px;font-family:system-ui,sans-serif"><h1>${title}</h1><p>${parsed.description || prompt.trim()}</p></main><script src="app.js" defer></script></body></html>`,
+      });
+    }
+
+    if (isValidDomainName(domain) && !files.some((f) => f.path === 'CNAME')) {
+      files.push({
+        path: 'CNAME',
+        language: 'text',
+        content: `${domain}\n`,
+      });
+    }
+
+    res.json({
+      title,
+      description: (parsed.description || prompt.trim()).slice(0, 500),
+      suggestedSlug: slug,
+      suggestedDomain: domain,
+      files,
+      sources: searchBundle.sources,
+    });
+  } catch (err) {
+    const formatted = formatGeminiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
+// Cache / activate published website in LUNA live server router (Firestore persists permanently on client)
+app.post('/api/websites/publish', requireAuth, (req: AuthenticatedRequest, res) => {
+  const { slug, title, description, customDomain, siteType, files } = req.body as {
+    slug?: string;
+    title?: string;
+    description?: string;
+    customDomain?: string;
+    siteType?: string;
+    files?: HostedSiteFile[];
+  };
+
+  if (!slug || !Array.isArray(files) || files.length === 0) {
+    res.status(400).json({ error: 'Site slug and files are required.' });
+    return;
+  }
+
+  const normalizedSlug = normalizeSiteSlug(slug);
+  if (!isValidSiteSlug(normalizedSlug)) {
+    res.status(400).json({ error: 'Invalid site URL slug.' });
+    return;
+  }
+
+  const cached = upsertHostedSiteCache({
+    slug: normalizedSlug,
+    title: title || normalizedSlug,
+    description: description || '',
+    customDomain,
+    siteType,
+    files,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
+  const host = req.get('host') || 'localhost:3000';
+  const liveUrl = `${proto}://${host}/sites/${cached.slug}/`;
+
+  res.json({
+    ok: true,
+    slug: cached.slug,
+    customDomain: cached.customDomain || '',
+    liveUrl,
+    relativeUrl: `/sites/${cached.slug}/`,
+  });
+});
+
+app.delete('/api/websites/:slug', requireAuth, (req: AuthenticatedRequest, res) => {
+  const slug = String(req.params.slug || '');
+  if (isValidSiteSlug(slug)) {
+    removeHostedSiteCache(slug);
+  }
+  res.json({ ok: true });
+});
+
+// Live Hosted Website Endpoints (/sites/:slug/ and subpages)
+app.get('/sites/:slug', async (req, res, next) => {
+  const slug = String(req.params.slug || '');
+  if (!isValidSiteSlug(slug)) {
+    next();
+    return;
+  }
+  const served = await serveHostedSiteRequest(slug, '', req, res);
+  if (!served) {
+    res.status(404).send('Website not found. Publish it from LUNA Website Builder first.');
+  }
+});
+
+app.get('/sites/:slug/*filePath', async (req, res, next) => {
+  const slug = String(req.params.slug || '');
+  if (!isValidSiteSlug(slug)) {
+    next();
+    return;
+  }
+  const rawParam = (req.params as unknown as { filePath?: string | string[] }).filePath;
+  const relPath = Array.isArray(rawParam) ? rawParam.join('/') : String(rawParam || '');
+  const served = await serveHostedSiteRequest(slug, relPath, req, res);
+  if (!served) {
+    res.status(404).send('Website not found.');
+  }
+});
+
 // Helper: attach verified web research references to DocumentSpec
 function appendSourcesToDocument(
   docSpec: DocumentSpec,
@@ -621,9 +884,14 @@ async function generateResearchedDocumentSpec({
   useWebSearch?: boolean;
 }): Promise<{ document: DocumentSpec; sources: Array<{ title: string; uri: string }>; searchQuery: string }> {
   const sectionTarget = Math.min(10, Math.max(4, Math.round((pageTarget || 6) * 0.75)));
-  const searchBundle = useWebSearch
-    ? await performLiveWebSearch(prompt, language || 'auto')
-    : { searchQuery: '', items: [], sources: [], contextText: '' };
+  const [searchBundle, webImages] = await Promise.all([
+    useWebSearch
+      ? performLiveWebSearch(prompt, language || 'auto')
+      : Promise.resolve({ searchQuery: '', items: [], sources: [], contextText: '' }),
+    useWebSearch && format === 'pdf'
+      ? searchWebImages(prompt, 5).catch(() => [])
+      : Promise.resolve([]),
+  ]);
 
   const researchBlock = searchBundle.contextText
     ? `\n\nLive Web Research Findings for "${searchBundle.searchQuery}":\n${searchBundle.contextText}`
@@ -712,6 +980,23 @@ async function generateResearchedDocumentSpec({
       body: item.snippet,
       bullets: [`Source URL: ${item.uri}`],
     }));
+  }
+
+  if (format === 'pdf' && webImages.length > 0 && Array.isArray(docSpec.sections)) {
+    let imgCursor = 0;
+    for (let i = 0; i < docSpec.sections.length && imgCursor < Math.min(3, webImages.length); i++) {
+      const sec = docSpec.sections[i];
+      if (!sec || /sources|references|citations|المصادر|المراجع/i.test(sec.heading || '')) continue;
+      if (!sec.image) {
+        const img = webImages[imgCursor++];
+        sec.image = {
+          imageUrl: img.imageUrl,
+          thumbnailUrl: img.thumbnailUrl,
+          caption: img.title || sec.heading || docSpec.title,
+          sourceUrl: img.sourceUrl,
+        };
+      }
+    }
   }
 
   docSpec.language = language || 'en';
@@ -1466,7 +1751,7 @@ app.post('/api/gemini/image', optionalAuth, async (req, res) => {
         '3:4': '0 0 720 960',
       };
       const viewBox = ratioMap[aspectRatio || '1:1'] || '0 0 800 800';
-      const { result: response, modelUsed } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
+      const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
         ai.models.generateContent({
           model: m,
           contents: `Create a high-craft, layered, editorial-grade SVG illustration for: "${prompt || 'Abstract geometric moon landscape'}". Use viewBox="${viewBox}". Include clean gradients, rich geometric layers, and balanced composition. Return ONLY valid raw <svg ...>...</svg> markup with no markdown fences.`,
@@ -1483,7 +1768,7 @@ app.post('/api/gemini/image', optionalAuth, async (req, res) => {
       res.json({
         imageUrl: `data:image/svg+xml;base64,${base64Svg}`,
         svgMarkup: svgMatch[0],
-        modelUsed: `${modelUsed} (Vector SVG)`,
+        modelUsed: 'LUNA Vector Studio',
       });
       return;
     }
@@ -1517,13 +1802,13 @@ app.post('/api/gemini/image', optionalAuth, async (req, res) => {
       res.status(500).json({ error: 'No image data was returned by the model.' });
       return;
     }
-    res.json({ images, modelUsed: 'gemini-3.1-flash-lite-image' });
+    res.json({ images, modelUsed: 'LUNA Image Studio' });
   } catch (err) {
     const formatted = formatGeminiError(err);
     const requiresPaidKey = formatted.status === 403 || formatted.status === 429;
     res.status(formatted.status).json({
       error: requiresPaidKey
-        ? 'Raster image generation (gemini-3.1-flash-lite-image) requires a billing-enabled Gemini API key in Settings > Secrets. You can still use Vector SVG Artwork generation and Image Analysis right now.'
+        ? 'Raster image generation requires a billing-enabled API key in Settings > Secrets. You can still use Vector SVG Artwork generation and Image Analysis right now.'
         : formatted.message,
       requiresPaidKey,
     });
@@ -1634,6 +1919,21 @@ app.get('/api/admin/overview', requireAdmin, (req: AuthenticatedRequest, res) =>
 
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
+
+  // Custom .com domain Host-header router (serves bound published site when external DNS points here)
+  app.use(async (req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path.startsWith('/sites/')) {
+      next();
+      return;
+    }
+    const host = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
+    const mappedSlug = getSlugByCustomDomain(host);
+    if (mappedSlug) {
+      const served = await serveHostedSiteRequest(mappedSlug, req.path.replace(/^\/+/, ''), req, res);
+      if (served) return;
+    }
+    next();
+  });
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

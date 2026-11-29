@@ -318,3 +318,107 @@ export async function performLiveWebSearch(
     contextText,
   };
 }
+
+export interface WebImageResult {
+  title: string;
+  imageUrl: string;
+  thumbnailUrl?: string;
+  sourceUrl?: string;
+}
+
+export async function searchWebImages(rawTopic: string, limit = 6): Promise<WebImageResult[]> {
+  const query = extractCleanSearchQuery(rawTopic);
+  if (!query) return [];
+
+  try {
+    const url = `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&form=HDRSC2&first=1`;
+    const res = await fetchWithTimeout(url, 3800);
+    if (!res.ok) return [];
+    const html = await res.text();
+
+    const blocks = [...html.matchAll(/m="(\{[^"]*?murl[^"]*?\})"/g)];
+    const results: WebImageResult[] = [];
+    const seen = new Set<string>();
+
+    for (const block of blocks) {
+      if (results.length >= limit) break;
+      const rawJson = block[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+      try {
+        const parsed = JSON.parse(rawJson) as {
+          murl?: string;
+          turl?: string;
+          purl?: string;
+          t?: string;
+        };
+        const murl = (parsed.murl || '').trim();
+        const turl = (parsed.turl || '').trim();
+        const candidate = isSafePublicUrl(murl) ? murl : isSafePublicUrl(turl) ? turl : '';
+        if (!candidate) continue;
+        const key = candidate.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+
+        results.push({
+          title: decodeEntities(parsed.t || query).slice(0, 90) || query,
+          imageUrl: candidate,
+          thumbnailUrl: isSafePublicUrl(turl) ? turl : undefined,
+          sourceUrl: parsed.purl && isSafePublicUrl(parsed.purl) ? parsed.purl : undefined,
+        });
+      } catch {
+        // Ignore malformed item block
+      }
+    }
+
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+function isSupportedRasterBuffer(buf: Buffer): boolean {
+  if (buf.length < 1500 || buf.length > 2_500_000) return false;
+  const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+  const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
+  return isJpeg || isPng;
+}
+
+async function tryDownloadRaster(url: string): Promise<Buffer | null> {
+  if (!isSafePublicUrl(url)) return null;
+  try {
+    const res = await fetchWithTimeout(url, 3200, {
+      Accept: 'image/jpeg,image/png,image/*;q=0.8',
+    });
+    if (!res.ok) return null;
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    if (
+      contentType &&
+      !contentType.includes('image/jpeg') &&
+      !contentType.includes('image/jpg') &&
+      !contentType.includes('image/png') &&
+      !contentType.includes('application/octet-stream')
+    ) {
+      return null;
+    }
+    const contentLen = Number(res.headers.get('content-length') || '0');
+    if (contentLen > 2_500_000) return null;
+
+    const arr = await res.arrayBuffer();
+    const buf = Buffer.from(arr);
+    return isSupportedRasterBuffer(buf) ? buf : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchSafeRasterImage(
+  imageUrl: string,
+  fallbackThumbnailUrl?: string,
+): Promise<Buffer | null> {
+  const primary = await tryDownloadRaster(imageUrl);
+  if (primary) return primary;
+  if (fallbackThumbnailUrl && fallbackThumbnailUrl !== imageUrl) {
+    return tryDownloadRaster(fallbackThumbnailUrl);
+  }
+  return null;
+}
+

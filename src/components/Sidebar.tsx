@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   Check,
   Code2,
+  Compass,
   FileSpreadsheet,
   FileSearch,
   Globe,
@@ -74,9 +75,10 @@ export function Sidebar({
 
   const navItems: Array<{ id: WorkspaceMode; label: string; icon: typeof MessageSquare }> = [
     { id: 'chat', label: labels.aiChat, icon: MessageSquare },
-    { id: 'research', label: labels.deepResearch, icon: Globe },
+    { id: 'research', label: labels.deepResearch, icon: Compass },
     { id: 'planning', label: labels.planningMode, icon: ListTodo },
     { id: 'coding', label: labels.codingAgent, icon: Code2 },
+    { id: 'websites', label: labels.websiteBuilder, icon: Globe },
     { id: 'documents', label: labels.documentStudio, icon: FileSpreadsheet },
     { id: 'presentations', label: labels.presentationStudio, icon: Layers },
     { id: 'images', label: labels.imageStudio, icon: ImageIcon },

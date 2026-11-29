@@ -7,6 +7,7 @@
 4. **Master Gate Relational Integrity**: Subcollections (`/conversations/{conversationId}/messages/{messageId}` and `/projects/{projectId}/files/{fileId}`) validate parent existence and ownership via `get()` on single-document operations and enforce `userId == request.auth.uid` on list queries.
 5. **Immutability & Temporal Integrity**: `createdAt`, `userId`, `id`, and `uid` cannot be mutated after creation, and timestamps must match `request.time`.
 6. **Terminal State Locking**: Once an `ExecutionPlan` reaches `status: "completed"`, non-admin updates are blocked.
+7. **Published Sites (Non-PII Public Serving, Owner-Scoped Writes)**: `/published_sites/{siteSlug}` stores only public static website files (`html`, `css`, `javascript`, `text`) with zero PII. Individual `get` is public by validated slug for web serving, while `list`, `create`, `update`, and `delete` remain strictly restricted to the verified owner (`userId == request.auth.uid`) or verified admin.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Unauthenticated Write**: Create `/conversations/c1` with `request.auth == null` -> `PERMISSION_DENIED`.

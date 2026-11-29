@@ -734,12 +734,6 @@ export function ChatWorkspace({
                         )}
                       </>
                     )}
-
-                    {msg.model && !isUser && (
-                      <span className="px-1.5 text-[11px] text-[#777386] dark:text-[#92909F]">
-                        {msg.model}
-                      </span>
-                    )}
                   </div>
                 </div>
               );

@@ -28,6 +28,7 @@ type TranslationKeys = {
   deepResearch: string;
   planningMode: string;
   codingAgent: string;
+  websiteBuilder: string;
   documentStudio: string;
   presentationStudio: string;
   imageStudio: string;
@@ -64,6 +65,7 @@ const EN: TranslationKeys = {
   deepResearch: 'Deep Research',
   planningMode: 'Planning Mode',
   codingAgent: 'Coding Agent',
+  websiteBuilder: 'Website Builder',
   documentStudio: 'Document Studio',
   presentationStudio: 'Presentation Studio',
   imageStudio: 'Image Studio',
@@ -100,6 +102,7 @@ const AR: TranslationKeys = {
   deepResearch: 'البحث العميق',
   planningMode: 'وضع التخطيط',
   codingAgent: 'وكيل البرمجة',
+  websiteBuilder: 'منشئ المواقع',
   documentStudio: 'استوديو المستندات',
   presentationStudio: 'استوديو العروض',
   imageStudio: 'استوديو الصور',
@@ -137,6 +140,7 @@ const FR: TranslationKeys = {
   deepResearch: 'Recherche approfondie',
   planningMode: 'Mode Planification',
   codingAgent: 'Agent de Code',
+  websiteBuilder: 'Créateur de Sites',
   documentStudio: 'Studio Documents',
   presentationStudio: 'Studio Présentations',
   imageStudio: 'Studio Images',

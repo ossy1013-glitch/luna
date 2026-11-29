@@ -3,6 +3,7 @@ export type WorkspaceMode =
   | 'research'
   | 'planning'
   | 'coding'
+  | 'websites'
   | 'documents'
   | 'presentations'
   | 'images'
@@ -136,6 +137,24 @@ export interface CodingProject {
   updatedAt?: unknown;
 }
 
+export interface SiteFile {
+  path: string;
+  language: 'html' | 'css' | 'javascript' | 'json' | 'text';
+  content: string;
+}
+
+export interface PublishedSite {
+  slug: string;
+  userId?: string;
+  title: string;
+  description: string;
+  customDomain?: string;
+  siteType?: string;
+  files: SiteFile[];
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
 export interface DocumentSection {
   heading: string;
   body: string;
@@ -149,6 +168,12 @@ export interface DocumentSection {
     labels: string[];
     values: number[];
     unit?: string;
+  };
+  image?: {
+    imageUrl: string;
+    thumbnailUrl?: string;
+    caption?: string;
+    sourceUrl?: string;
   };
 }
 
@@ -210,7 +235,7 @@ export interface PresentationSpec {
 export interface GeneratedArtifact {
   id: string;
   userId?: string;
-  type: 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'research' | 'image';
+  type: 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'research' | 'image' | 'website';
   title: string;
   summary: string;
   metadata: Record<string, unknown>;
