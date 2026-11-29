@@ -293,8 +293,17 @@ export default function App() {
       });
 
       if (!res.ok) {
-        const d = await res.json().catch(() => ({} as { error?: string }));
-        throw new Error(d.error || 'Request failed.');
+        const rawErr = await res.text().catch(() => '');
+        let parsedErr = '';
+        try {
+          parsedErr = ((JSON.parse(rawErr) as { error?: string }).error || '').trim();
+        } catch {
+          parsedErr = '';
+        }
+        throw new Error(
+          parsedErr ||
+            `HTTP ${res.status} (${res.statusText || 'Server error'}) — verify the API backend is active.`,
+        );
       }
 
       const reader = res.body?.getReader();
