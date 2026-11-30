@@ -1,6 +1,15 @@
 import JSZip from 'jszip';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import firebaseConfig from './firebase-applet-config.json';
+import {
+  generateEdgeDocxBytes,
+  generateEdgePdfBytes,
+  generateEdgePptxBytes,
+  generateEdgeXlsxBytes,
+  type EdgeDocumentSpec,
+  type EdgePresentationSpec,
+  type EdgeSpreadsheetSpec,
+} from './server/edgeDocGenerator.ts';
 
 interface Fetcher {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
@@ -1873,6 +1882,48 @@ function createGeminiSseResponse({
   });
 }
 
+let cachedLogoBytes: Uint8Array | null | undefined;
+
+async function getLunaLogoBytes(env: WorkerEnv, origin: string): Promise<Uint8Array | null> {
+  if (cachedLogoBytes !== undefined) return cachedLogoBytes;
+  try {
+    const assetRes = await env.ASSETS.fetch(
+      new Request(`${origin}/assets/aistudio/image_a7b9ab2_ec3b84c0.jpg`),
+    );
+    if (!assetRes.ok) {
+      cachedLogoBytes = null;
+      return null;
+    }
+    const bytes = new Uint8Array(await assetRes.arrayBuffer());
+    cachedLogoBytes = bytes.length > 100 ? bytes : null;
+    return cachedLogoBytes;
+  } catch {
+    cachedLogoBytes = null;
+    return null;
+  }
+}
+
+function safeFileSlug(raw: string | undefined, fallback: string): string {
+  return (
+    (raw || fallback)
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || fallback
+  ).slice(0, 48);
+}
+
+function toBinaryResponse(bytes: Uint8Array, contentType: string, filename: string): Response {
+  const copy = new Uint8Array(bytes.length);
+  copy.set(bytes);
+  return new Response(copy.buffer, {
+    status: 200,
+    headers: {
+      'Content-Type': contentType,
+      'Content-Disposition': `attachment; filename="${filename}"`,
+    },
+  });
+}
+
 async function proxyToNodeBackend(req: Request, env: WorkerEnv, url: URL): Promise<Response | null> {
   const backendBase = env.NODE_BACKEND_URL?.trim().replace(/\/$/, '');
   if (!backendBase) return null;
@@ -2728,35 +2779,27 @@ CRITICAL RULES:
 
       // POST /api/direct/generate
       if (pathname === '/api/direct/generate' && req.method === 'POST') {
-        const body = await readJsonBody<{
-          prompt?: string;
-          format?: 'pdf' | 'docx' | 'pptx';
-          language?: string;
-          theme?: PresentationSpec['theme'];
-          slideCount?: number;
-          pageTarget?: number;
-          contextText?: string;
-          useWebSearch?: boolean;
-          skipBinary?: boolean;
-        }>(req);
+        try {
+          const body = await readJsonBody<{
+            prompt?: string;
+            format?: 'pdf' | 'docx' | 'pptx';
+            language?: string;
+            theme?: PresentationSpec['theme'];
+            slideCount?: number;
+            pageTarget?: number;
+            contextText?: string;
+            useWebSearch?: boolean;
+            skipBinary?: boolean;
+          }>(req);
 
-        if (!body.prompt || !body.prompt.trim()) {
-          return jsonResponse({ error: 'Prompt is required.' }, 400);
-        }
+          if (!body.prompt || !body.prompt.trim()) {
+            return jsonResponse({ error: 'Prompt is required.' }, 400);
+          }
 
-        const safeFormat = body.format === 'docx' || body.format === 'pptx' ? body.format : 'pdf';
-        if (env.NODE_BACKEND_URL?.trim() && !(safeFormat === 'pptx' && body.skipBinary)) {
-          const cloned = new Request(req.url, {
-            method: 'POST',
-            headers: req.headers,
-            body: JSON.stringify(body),
-          });
-          const proxied = await proxyToNodeBackend(cloned, env, url);
-          if (proxied) return proxied;
-        }
+          const safeFormat = body.format === 'docx' || body.format === 'pptx' ? body.format : 'pdf';
+          const logoBytes = body.skipBinary ? null : await getLunaLogoBytes(env, url.origin);
 
-        if (safeFormat === 'pptx' && body.skipBinary) {
-          try {
+          if (safeFormat === 'pptx') {
             const { presentation: deck, sources, searchQuery } = await generateResearchedPresentationSpec(env, {
               topic: body.prompt.trim(),
               slideCount: body.slideCount,
@@ -2765,52 +2808,201 @@ CRITICAL RULES:
               contextText: body.contextText,
               useWebSearch: body.useWebSearch,
             });
-            const safeSlug = (
-              deck.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'luna-presentation'
-            ).slice(0, 48);
+            const safeSlug = safeFileSlug(deck.title, 'luna-presentation');
+
+            if (body.skipBinary) {
+              return jsonResponse({
+                format: 'pptx',
+                filename: `${safeSlug}.pptx`,
+                mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+                sizeBytes: 0,
+                fileBase64: '',
+                presentation: deck,
+                sources,
+                searchQuery,
+              });
+            }
+
+            const pptxBytes = await generateEdgePptxBytes(deck as EdgePresentationSpec, { logoBytes });
             return jsonResponse({
               format: 'pptx',
               filename: `${safeSlug}.pptx`,
               mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-              sizeBytes: 0,
-              fileBase64: '',
+              sizeBytes: pptxBytes.length,
+              fileBase64: uint8ToBase64(pptxBytes),
               presentation: deck,
               sources,
               searchQuery,
             });
-          } catch (err) {
-            const formatted = formatGeminiError(err);
-            return jsonResponse({ error: formatted.message }, formatted.status);
           }
-        }
 
-        return jsonResponse(
-          {
-            error:
-              safeFormat === 'pptx'
-                ? 'Sign in with Google to generate & download PowerPoint (.PPTX) directly via Google Slides, or configure NODE_BACKEND_URL in Worker settings.'
-                : `Binary ${safeFormat.toUpperCase()} export requires NODE_BACKEND_URL configured in Cloudflare Worker settings.`,
-          },
-          501,
-        );
+          const { document: docSpec, sources, searchQuery } = await generateResearchedDocumentSpec(env, {
+            prompt: body.prompt.trim(),
+            format: safeFormat,
+            language: body.language,
+            pageTarget: body.pageTarget,
+            contextText: body.contextText,
+            useWebSearch: body.useWebSearch,
+          });
+          const bytes =
+            safeFormat === 'docx'
+              ? await generateEdgeDocxBytes(docSpec as EdgeDocumentSpec)
+              : await generateEdgePdfBytes(docSpec as EdgeDocumentSpec, { logoBytes });
+          const safeSlug = safeFileSlug(docSpec.title, 'luna-document');
+
+          return jsonResponse({
+            format: safeFormat,
+            filename: `${safeSlug}.${safeFormat}`,
+            mimeType:
+              safeFormat === 'docx'
+                ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+                : 'application/pdf',
+            sizeBytes: bytes.length,
+            fileBase64: uint8ToBase64(bytes),
+            document: docSpec,
+            sources,
+            searchQuery,
+          });
+        } catch (err) {
+          const formatted = formatGeminiError(err);
+          return jsonResponse({ error: formatted.message }, formatted.status);
+        }
       }
 
-      // Binary export & Node sandbox routes (proxy to NODE_BACKEND_URL if configured)
-      if (
-        (pathname === '/api/documents/export' ||
-          pathname === '/api/presentations/export' ||
-          pathname === '/api/sandbox/run') &&
-        req.method === 'POST'
-      ) {
+      // POST /api/documents/export (native PDF, Word .docx, and Excel .xlsx)
+      if (pathname === '/api/documents/export' && req.method === 'POST') {
+        try {
+          const { format, document, spreadsheet } = await readJsonBody<{
+            format?: 'pdf' | 'docx' | 'xlsx';
+            document?: DocumentSpec;
+            spreadsheet?: EdgeSpreadsheetSpec;
+          }>(req);
+
+          const safeSlug = safeFileSlug(document?.title || spreadsheet?.title, 'luna-document');
+
+          if (format === 'xlsx') {
+            if (!spreadsheet || !Array.isArray(spreadsheet.sheets)) {
+              return jsonResponse({ error: 'Spreadsheet specification is required.' }, 400);
+            }
+            const xlsxBytes = await generateEdgeXlsxBytes(spreadsheet);
+            return toBinaryResponse(
+              xlsxBytes,
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              `${safeSlug}.xlsx`,
+            );
+          }
+
+          if (!document || !Array.isArray(document.sections)) {
+            return jsonResponse({ error: 'Document specification is required.' }, 400);
+          }
+
+          if (format === 'docx') {
+            const docxBytes = await generateEdgeDocxBytes(document as EdgeDocumentSpec);
+            return toBinaryResponse(
+              docxBytes,
+              'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+              `${safeSlug}.docx`,
+            );
+          }
+
+          let pdfDocSpec: EdgeDocumentSpec = document as EdgeDocumentSpec;
+          const hasAnySectionImage = pdfDocSpec.sections.some((s) => Boolean(s?.image?.imageUrl));
+          if (!hasAnySectionImage && pdfDocSpec.title?.trim()) {
+            const webImages = await searchWebImages(pdfDocSpec.title.trim(), 4).catch(() => []);
+            if (webImages.length > 0) {
+              let imgCursor = 0;
+              pdfDocSpec = {
+                ...pdfDocSpec,
+                sections: pdfDocSpec.sections.map((sec) => {
+                  if (
+                    imgCursor < Math.min(3, webImages.length) &&
+                    sec &&
+                    !sec.image &&
+                    !/sources|references|citations|المصادر|المراجع/i.test(sec.heading || '')
+                  ) {
+                    const img = webImages[imgCursor++];
+                    return {
+                      ...sec,
+                      image: {
+                        imageUrl: img.imageUrl,
+                        thumbnailUrl: img.thumbnailUrl,
+                        caption: img.title || sec.heading || pdfDocSpec.title,
+                        sourceUrl: img.sourceUrl,
+                      },
+                    };
+                  }
+                  return sec;
+                }),
+              };
+            }
+          }
+
+          const logoBytes = await getLunaLogoBytes(env, url.origin);
+          const pdfBytes = await generateEdgePdfBytes(pdfDocSpec, { logoBytes });
+          return toBinaryResponse(pdfBytes, 'application/pdf', `${safeSlug}.pdf`);
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Failed to export document.' },
+            500,
+          );
+        }
+      }
+
+      // POST /api/presentations/export (native PowerPoint .pptx & PDF handout)
+      if (pathname === '/api/presentations/export' && req.method === 'POST') {
+        try {
+          const { presentation, format } = await readJsonBody<{
+            presentation?: PresentationSpec;
+            format?: 'pptx' | 'pdf';
+          }>(req);
+
+          if (!presentation || !Array.isArray(presentation.slides)) {
+            return jsonResponse({ error: 'Presentation specification is required.' }, 400);
+          }
+
+          const safeSlug = safeFileSlug(presentation.title, 'luna-presentation');
+          const logoBytes = await getLunaLogoBytes(env, url.origin);
+
+          if (format === 'pdf') {
+            const handoutSpec: EdgeDocumentSpec = {
+              title: presentation.title,
+              subtitle: presentation.subtitle,
+              language: presentation.language,
+              docType: 'Presentation Handout',
+              executiveSummary: presentation.objective,
+              sections: presentation.slides.map((s) => ({
+                heading: s.title,
+                body: [s.subtitle, s.speakerNotes].filter(Boolean).join('\n\n') || 'Slide content overview.',
+                bullets: s.bullets || s.leftPoints,
+                chart: s.chart
+                  ? { title: s.chart.title, labels: s.chart.labels, values: s.chart.values }
+                  : undefined,
+              })),
+            };
+            const pdfBytes = await generateEdgePdfBytes(handoutSpec, { logoBytes });
+            return toBinaryResponse(pdfBytes, 'application/pdf', `${safeSlug}-slides.pdf`);
+          }
+
+          const pptxBytes = await generateEdgePptxBytes(presentation as EdgePresentationSpec, { logoBytes });
+          return toBinaryResponse(
+            pptxBytes,
+            'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            `${safeSlug}.pptx`,
+          );
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Failed to export presentation.' },
+            500,
+          );
+        }
+      }
+
+      // Node sandbox route (proxy to NODE_BACKEND_URL if configured)
+      if (pathname === '/api/sandbox/run' && req.method === 'POST') {
         const proxied = await proxyToNodeBackend(req, env, url);
         if (proxied) return proxied;
         return jsonResponse(
-          {
-            error:
-              pathname === '/api/sandbox/run'
-                ? 'Server JS sandbox execution requires NODE_BACKEND_URL in Cloudflare Worker settings.'
-                : 'Binary document export requires NODE_BACKEND_URL in Cloudflare Worker settings (or use Google Slides for PPTX).',
-          },
+          { error: 'Server JS sandbox execution requires NODE_BACKEND_URL in Cloudflare Worker settings.' },
           501,
         );
       }
