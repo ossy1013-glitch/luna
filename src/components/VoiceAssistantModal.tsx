@@ -118,30 +118,33 @@ export function VoiceAssistantModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="w-full max-w-lg rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-6 space-y-5 shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+      <div className="w-full max-w-lg rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-6 space-y-5 shadow-2xl">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <Volume2 className="w-5 h-5 text-[#8057DC] dark:text-[#9670F5]" />
-            <h2 className="font-display text-lg font-semibold">LUNA Voice Assistant</h2>
+            <Volume2 className="w-5 h-5 text-[#7C52DC] dark:text-[#9670F5]" />
+            <h2 className="font-display text-lg font-semibold text-[#14131A] dark:text-[#F2F2F6]">
+              LUNA Voice Assistant
+            </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[#777386] hover:bg-[#F1EFF6] dark:hover:bg-[#191922]"
+            aria-label="Close voice assistant"
+            className="p-1.5 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:bg-[#F1F0F6] dark:hover:bg-[#202027] transition-colors duration-150"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="flex items-center justify-between gap-3">
-          <label className="text-xs font-medium text-[#777386] dark:text-[#92909F]">
+          <label className="text-xs font-medium text-[#666474] dark:text-[#9492A2]">
             Assistant Voice
           </label>
           <select
             value={voiceName}
             onChange={(e) => onChangeVoice(e.target.value as typeof voiceName)}
-            className="px-3 py-1.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-xs font-medium"
+            className="px-3 py-1.5 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] focus:outline-none focus:border-[#7C52DC]"
           >
             <option value="Kore">Kore (Balanced)</option>
             <option value="Puck">Puck (Bright)</option>
@@ -151,9 +154,9 @@ export function VoiceAssistantModal({
           </select>
         </div>
 
-        <div className="h-52 overflow-y-auto rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#09090D] p-3.5 space-y-2.5">
+        <div className="h-52 overflow-y-auto rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#121215] p-3.5 space-y-2.5">
           {turns.length === 0 ? (
-            <p className="text-xs text-[#777386] dark:text-[#92909F] text-center pt-16">
+            <p className="text-xs text-[#666474] dark:text-[#9492A2] text-center pt-16">
               Press the microphone button below to start a spoken conversation in any supported language.
             </p>
           ) : (
@@ -162,11 +165,11 @@ export function VoiceAssistantModal({
                 key={idx}
                 className={`p-2.5 rounded-xl text-xs ${
                   turn.role === 'user'
-                    ? 'bg-[#F1EFF6] dark:bg-[#191922] ms-8'
-                    : 'bg-white dark:bg-[#111116] border border-[#E4E1EE] dark:border-[#292936] me-8'
+                    ? 'bg-[#F1F0F6] dark:bg-[#202027] ms-8 text-[#14131A] dark:text-[#F2F2F6]'
+                    : 'bg-white dark:bg-[#18181D] border border-[#E6E5EE] dark:border-[#2A2A34] me-8 text-[#14131A] dark:text-[#F2F2F6]'
                 }`}
               >
-                <div className="font-semibold mb-0.5 text-[#8057DC] dark:text-[#B8A0FF]">
+                <div className="font-semibold mb-0.5 text-[#7C52DC] dark:text-[#B69BFF]">
                   {turn.role === 'user' ? 'You' : 'LUNA AI'}
                 </div>
                 <div>{turn.text}</div>
@@ -186,10 +189,10 @@ export function VoiceAssistantModal({
             type="button"
             onClick={toggleMic}
             disabled={busy}
-            className={`inline-flex items-center gap-2.5 px-6 py-3 rounded-full text-sm font-semibold text-white transition-all ${
+            className={`inline-flex items-center gap-2.5 px-6 py-2.5 rounded-xl text-sm font-semibold text-white transition-all duration-150 ${
               recording
                 ? 'bg-red-500 hover:bg-red-600'
-                : 'bg-[#8057DC] dark:bg-[#9670F5] hover:opacity-90'
+                : 'bg-[#7C52DC] dark:bg-[#9670F5] hover:opacity-90'
             } disabled:opacity-50`}
           >
             {busy ? (

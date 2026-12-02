@@ -286,15 +286,15 @@ export function PresentationStudio({
   const activeSlide = deck?.slides[selectedSlideIdx] || null;
 
   return (
-    <div className="h-full overflow-y-auto px-4 sm:px-6 py-6">
+    <div className="h-full overflow-y-auto px-4 sm:px-6 py-6 bg-[#FFFFFF] dark:bg-[#121215]">
       <div className="max-w-6xl mx-auto space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h1 className="font-display text-2xl font-semibold text-[#17151F] dark:text-[#F7F6FA]">
+            <h1 className="font-display text-xl sm:text-2xl font-semibold tracking-tight text-[#14131A] dark:text-[#F2F2F6]">
               Presentation Studio
             </h1>
-            <p className="text-sm text-[#777386] dark:text-[#92909F]">
-              Build live Google Slides decks with verified web facts, edit layouts visually, and export .PPTX files directly from Google Slides.
+            <p className="mt-1 text-sm text-[#666474] dark:text-[#9492A2]">
+              Build live Google Slides decks with verified web facts, edit layouts visually, and export .PPTX files.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -313,7 +313,7 @@ export function PresentationStudio({
             <button
               type="button"
               onClick={() => setShowAddinModal(true)}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#8057DC] dark:border-[#9670F5] text-xs font-semibold text-[#8057DC] dark:text-[#B8A0FF] hover:bg-[#8057DC]/10 transition-colors"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-[#7C52DC] dark:border-[#9670F5] text-xs font-semibold text-[#7C52DC] dark:text-[#C4AEFF] hover:bg-[#7C52DC]/10 transition-colors duration-150"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               <span>PowerPoint Add-in</span>
@@ -322,9 +322,9 @@ export function PresentationStudio({
         </div>
 
         {!googleConnected && (
-          <div className="rounded-2xl border border-[#8057DC]/30 dark:border-[#9670F5]/35 bg-white dark:bg-[#111116] p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs text-[#777386] dark:text-[#C5C3D1]">
-              <span className="font-semibold text-[#17151F] dark:text-[#F7F6FA]">
+          <div className="rounded-2xl border border-[#7C52DC]/30 dark:border-[#9670F5]/35 bg-[#F7F7F9] dark:bg-[#18181D] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="text-xs text-[#666474] dark:text-[#C5C3D1]">
+              <span className="font-semibold text-[#14131A] dark:text-[#F2F2F6]">
                 Google Slides Engine:
               </span>{' '}
               Sign in with Google to generate presentations directly in your Google Slides account and export .PPTX from Google Drive.
@@ -338,10 +338,10 @@ export function PresentationStudio({
         )}
 
         {/* Planning Form */}
-        <div className="rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-5 space-y-4">
+        <div className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9]/70 dark:bg-[#18181D] p-5 space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="md:col-span-2">
-              <label className="block text-xs font-medium text-[#777386] dark:text-[#92909F] mb-1.5">
+              <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1.5">
                 Presentation Subject
               </label>
               <input
@@ -349,11 +349,11 @@ export function PresentationStudio({
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
                 placeholder="e.g. Enterprise Artificial Intelligence Strategy 2026"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-sm focus:outline-none focus:border-[#8057DC]"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#121215] text-sm text-[#14131A] dark:text-[#F2F2F6] focus:outline-none focus:border-[#7C52DC] dark:focus:border-[#9670F5]"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[#777386] dark:text-[#92909F] mb-1.5">
+              <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1.5">
                 Design Theme
               </label>
               <select
@@ -363,7 +363,7 @@ export function PresentationStudio({
                   setTheme(val);
                   if (deck) setDeck({ ...deck, theme: val });
                 }}
-                className="w-full px-3 py-2.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-sm"
+                className="w-full px-3 py-2.5 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#121215] text-sm text-[#14131A] dark:text-[#F2F2F6]"
               >
                 {THEMES.map((th) => (
                   <option key={th.id} value={th.id}>
@@ -380,41 +380,41 @@ export function PresentationStudio({
               value={audience}
               onChange={(e) => setAudience(e.target.value)}
               placeholder="Target audience"
-              className="px-3.5 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-xs"
+              className="px-3.5 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#121215] text-xs"
             />
             <input
               type="text"
               value={objective}
               onChange={(e) => setObjective(e.target.value)}
               placeholder="Presentation objective"
-              className="px-3.5 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-xs"
+              className="px-3.5 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#121215] text-xs"
             />
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={slideCount}
                 onChange={(e) => setSlideCount(Number(e.target.value))}
-                className="px-3 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-xs"
+                className="px-3 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#121215] text-xs"
               >
                 <option value={5}>5 Slides</option>
                 <option value={7}>7 Slides</option>
                 <option value={10}>10 Slides</option>
                 <option value={14}>14 Slides</option>
               </select>
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#777386] dark:text-[#92909F] cursor-pointer px-1">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#666474] dark:text-[#9492A2] cursor-pointer px-1">
                 <input
                   type="checkbox"
                   checked={useWebSearch}
                   onChange={(e) => setUseWebSearch(e.target.checked)}
-                  className="accent-[#8057DC]"
+                  className="accent-[#7C52DC]"
                 />
                 <span>Web facts</span>
               </label>
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#777386] dark:text-[#92909F] cursor-pointer px-1">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#666474] dark:text-[#9492A2] cursor-pointer px-1">
                 <input
                   type="checkbox"
                   checked={autoDownload}
                   onChange={(e) => setAutoDownload(e.target.checked)}
-                  className="accent-[#8057DC]"
+                  className="accent-[#7C52DC]"
                 />
                 <span>Direct .PPTX</span>
               </label>
@@ -422,7 +422,7 @@ export function PresentationStudio({
                 type="button"
                 onClick={handlePlanDeck}
                 disabled={planning || !topic.trim()}
-                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#8057DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+                className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#7C52DC] hover:bg-[#6B42CB] dark:bg-[#9670F5] dark:hover:bg-[#A483F8] text-white text-xs font-semibold transition-colors duration-150 disabled:opacity-45 whitespace-nowrap"
               >
                 {planning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Layers className="w-3.5 h-3.5" />}
                 <span>
@@ -449,13 +449,38 @@ export function PresentationStudio({
           )}
         </div>
 
+        {/* Skeleton Loading State */}
+        {planning && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            <div className="lg:col-span-4 rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-4 space-y-2.5">
+              {[1, 2, 3, 4, 5].map((n) => (
+                <div key={n} className="h-12 rounded-xl bg-[#F1F0F6] dark:bg-[#202027] luna-skeleton" />
+              ))}
+            </div>
+            <div className="lg:col-span-8 aspect-[16/9] rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#18181D] luna-skeleton" />
+          </div>
+        )}
+
+        {/* Clear Empty State */}
+        {!planning && !deck && deckHistory.length === 0 && (
+          <div className="rounded-2xl border border-dashed border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9]/40 dark:bg-[#18181D]/40 px-6 py-10 text-center space-y-1.5">
+            <Layers className="w-6 h-6 mx-auto text-[#7C52DC] dark:text-[#9670F5] opacity-80" />
+            <div className="text-sm font-medium text-[#14131A] dark:text-[#F2F2F6]">
+              Ready to design your presentation
+            </div>
+            <p className="text-xs text-[#666474] dark:text-[#9492A2] max-w-md mx-auto">
+              Enter a subject above to generate an editable slide deck with metrics, charts, speaker notes, and direct PowerPoint export.
+            </p>
+          </div>
+        )}
+
         {/* Slide Outline + Visual Slide Editor */}
         {deck && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
             {/* Slide Strip */}
-            <div className="lg:col-span-4 rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-3.5 space-y-2.5">
+            <div className="lg:col-span-4 rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-3.5 space-y-2.5">
               <div className="flex items-center justify-between px-1">
-                <span className="text-xs font-semibold text-[#777386] dark:text-[#92909F] tabular-nums">
+                <span className="text-xs font-semibold text-[#666474] dark:text-[#9492A2] tabular-nums">
                   Slide Outline ({deck.slides.length})
                 </span>
                 <button
@@ -471,7 +496,7 @@ export function PresentationStudio({
                     setDeck({ ...deck, slides: [...deck.slides, newSlide] });
                     setSelectedSlideIdx(deck.slides.length);
                   }}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-[#8057DC] dark:text-[#B8A0FF]"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#7C52DC] dark:text-[#B69BFF]"
                 >
                   <Plus className="w-3.5 h-3.5" />
                   <span>Add Slide</span>
@@ -482,10 +507,10 @@ export function PresentationStudio({
                 {deck.slides.map((s, idx) => (
                   <div
                     key={s.id || idx}
-                    className={`p-2.5 rounded-xl border transition-colors ${
+                    className={`p-2.5 rounded-xl border transition-colors duration-150 ${
                       idx === selectedSlideIdx
-                        ? 'border-[#8057DC] dark:border-[#9670F5] bg-[#F1EFF6] dark:bg-[#191922]'
-                        : 'border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#09090D]'
+                        ? 'border-[#7C52DC] dark:border-[#9670F5] bg-[#F1F0F6] dark:bg-[#202027]'
+                        : 'border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#121215]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -494,10 +519,10 @@ export function PresentationStudio({
                         onClick={() => setSelectedSlideIdx(idx)}
                         className="flex-1 text-start min-w-0"
                       >
-                        <div className="text-[11px] text-[#777386] dark:text-[#92909F] tabular-nums">
+                        <div className="text-[11px] text-[#666474] dark:text-[#9492A2] tabular-nums">
                           {String(idx + 1).padStart(2, '0')} · {s.layout}
                         </div>
-                        <div className="text-xs font-medium truncate text-[#17151F] dark:text-[#F7F6FA]">
+                        <div className="text-xs font-medium truncate text-[#14131A] dark:text-[#F2F2F6]">
                           {s.title}
                         </div>
                       </button>
@@ -506,7 +531,7 @@ export function PresentationStudio({
                           type="button"
                           onClick={() => moveSlide(idx, -1)}
                           disabled={idx === 0}
-                          className="p-1 text-[#777386] hover:text-[#17151F] disabled:opacity-30"
+                          className="p-1 text-[#666474] hover:text-[#14131A] dark:hover:text-[#F2F2F6] disabled:opacity-30"
                         >
                           <ArrowUp className="w-3 h-3" />
                         </button>
@@ -514,7 +539,7 @@ export function PresentationStudio({
                           type="button"
                           onClick={() => moveSlide(idx, 1)}
                           disabled={idx === deck.slides.length - 1}
-                          className="p-1 text-[#777386] hover:text-[#17151F] disabled:opacity-30"
+                          className="p-1 text-[#666474] hover:text-[#14131A] dark:hover:text-[#F2F2F6] disabled:opacity-30"
                         >
                           <ArrowDown className="w-3 h-3" />
                         </button>
@@ -526,7 +551,7 @@ export function PresentationStudio({
                               setDeck({ ...deck, slides: next });
                               setSelectedSlideIdx(Math.max(0, Math.min(selectedSlideIdx, next.length - 1)));
                             }}
-                            className="p-1 text-[#777386] hover:text-red-500"
+                            className="p-1 text-[#666474] hover:text-red-500"
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>
@@ -547,7 +572,7 @@ export function PresentationStudio({
                       type="button"
                       onClick={() => handleRegenerateSlide(selectedSlideIdx)}
                       disabled={regeneratingIdx !== null}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] text-xs font-medium hover:border-[#8057DC]"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:border-[#7C52DC] dark:hover:border-[#9670F5] transition-colors duration-150"
                     >
                       <RefreshCw
                         className={`w-3.5 h-3.5 ${regeneratingIdx === selectedSlideIdx ? 'animate-spin' : ''}`}
@@ -562,7 +587,7 @@ export function PresentationStudio({
                         href={deck.googleSlidesUrl}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-semibold hover:bg-emerald-500/15 transition-colors"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-semibold hover:bg-emerald-500/15 transition-colors duration-150"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
                         <span>Open in Google Slides</span>
@@ -572,7 +597,7 @@ export function PresentationStudio({
                       type="button"
                       onClick={handleCreateInGoogleSlides}
                       disabled={pushingSlides || exporting}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#8057DC] dark:border-[#9670F5] text-xs font-semibold text-[#8057DC] dark:text-[#B8A0FF] hover:bg-[#8057DC]/10 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#7C52DC] dark:border-[#9670F5] text-xs font-semibold text-[#7C52DC] dark:text-[#B69BFF] hover:bg-[#7C52DC]/10 disabled:opacity-50 transition-colors duration-150"
                     >
                       {pushingSlides ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -587,7 +612,7 @@ export function PresentationStudio({
                       type="button"
                       onClick={() => handleExport('pdf')}
                       disabled={exporting}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] text-xs font-medium hover:border-[#8057DC]"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:border-[#7C52DC] dark:hover:border-[#9670F5] transition-colors duration-150"
                     >
                       <Download className="w-3.5 h-3.5" />
                       <span>Export PDF</span>
@@ -596,7 +621,7 @@ export function PresentationStudio({
                       type="button"
                       onClick={() => handleExport('pptx')}
                       disabled={exporting || pushingSlides}
-                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-[#8057DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90"
+                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl bg-[#7C52DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90 transition-opacity duration-150"
                     >
                       {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
                       <span>{googleConnected ? 'Download .PPTX (Google Slides)' : 'Export .PPTX'}</span>
@@ -608,8 +633,8 @@ export function PresentationStudio({
                 <div
                   className={`aspect-[16/9] rounded-2xl border p-8 flex flex-col justify-between transition-colors ${
                     deck.theme === 'modern' || deck.theme === 'creative' || deck.theme === 'scientific'
-                      ? 'bg-[#09090D] border-[#292936] text-[#F7F6FA]'
-                      : 'bg-white border-[#E4E1EE] text-[#17151F]'
+                      ? 'bg-[#121215] border-[#2A2A34] text-[#F2F2F6]'
+                      : 'bg-white border-[#E6E5EE] text-[#14131A]'
                   }`}
                 >
                   <div>
@@ -630,7 +655,7 @@ export function PresentationStudio({
                         {activeSlide.metrics.slice(0, 3).map((m, mi) => (
                           <div
                             key={mi}
-                            className="p-3.5 rounded-xl border border-[#292936]/30 bg-[#9670F5]/10"
+                            className="p-3.5 rounded-xl border border-[#2A2A34]/30 bg-[#9670F5]/10"
                           >
                             <div className="font-display text-2xl font-bold text-[#9670F5] tabular-nums">
                               {m.value}
@@ -702,10 +727,10 @@ export function PresentationStudio({
                 </div>
 
                 {/* Inline Slide Editor */}
-                <div className="rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-4 space-y-3">
+                <div className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-4 space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs text-[#777386] dark:text-[#92909F] mb-1">
+                      <label className="block text-xs text-[#666474] dark:text-[#9492A2] mb-1">
                         Slide Title
                       </label>
                       <input
@@ -716,11 +741,11 @@ export function PresentationStudio({
                           next[selectedSlideIdx] = { ...activeSlide, title: e.target.value };
                           setDeck({ ...deck, slides: next });
                         }}
-                        className="w-full px-3 py-1.5 rounded-lg border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-xs"
+                        className="w-full px-3 py-1.5 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-xs text-[#14131A] dark:text-[#F2F2F6] focus:outline-none focus:border-[#7C52DC]"
                       />
                     </div>
                     <div>
-                      <label className="block text-xs text-[#777386] dark:text-[#92909F] mb-1">
+                      <label className="block text-xs text-[#666474] dark:text-[#9492A2] mb-1">
                         Speaker Notes
                       </label>
                       <input
@@ -731,12 +756,12 @@ export function PresentationStudio({
                           next[selectedSlideIdx] = { ...activeSlide, speakerNotes: e.target.value };
                           setDeck({ ...deck, slides: next });
                         }}
-                        className="w-full px-3 py-1.5 rounded-lg border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-xs"
+                        className="w-full px-3 py-1.5 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-xs text-[#14131A] dark:text-[#F2F2F6] focus:outline-none focus:border-[#7C52DC]"
                       />
                     </div>
                   </div>
                   <div>
-                    <label className="block text-xs text-[#777386] dark:text-[#92909F] mb-1">
+                    <label className="block text-xs text-[#666474] dark:text-[#9492A2] mb-1">
                       Bullet Points (one per line)
                     </label>
                     <textarea
@@ -750,7 +775,7 @@ export function PresentationStudio({
                         setDeck({ ...deck, slides: next });
                       }}
                       rows={3}
-                      className="w-full px-3 py-2 rounded-lg border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-xs"
+                      className="w-full px-3 py-2 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-xs text-[#14131A] dark:text-[#F2F2F6] focus:outline-none focus:border-[#7C52DC]"
                     />
                   </div>
                 </div>
@@ -761,7 +786,7 @@ export function PresentationStudio({
 
         {deckHistory.length > 0 && (
           <div className="space-y-2.5">
-            <h3 className="text-xs font-semibold text-[#777386] dark:text-[#92909F]">
+            <h3 className="text-xs font-semibold text-[#666474] dark:text-[#9492A2]">
               Saved Presentations
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -775,10 +800,12 @@ export function PresentationStudio({
                       setSelectedSlideIdx(0);
                     }
                   }}
-                  className="text-start p-3.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] hover:border-[#8057DC]"
+                  className="text-start p-3.5 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] hover:border-[#7C52DC] dark:hover:border-[#9670F5] transition-colors duration-150"
                 >
-                  <div className="text-sm font-medium truncate">{item.title}</div>
-                  <div className="mt-1 text-xs text-[#777386] dark:text-[#92909F]">{item.summary}</div>
+                  <div className="text-sm font-medium text-[#14131A] dark:text-[#F2F2F6] truncate">
+                    {item.title}
+                  </div>
+                  <div className="mt-1 text-xs text-[#666474] dark:text-[#9492A2]">{item.summary}</div>
                 </button>
               ))}
             </div>
@@ -788,26 +815,28 @@ export function PresentationStudio({
 
       {/* Office.js PowerPoint Add-in Modal */}
       {showAddinModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="w-full max-w-2xl rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="w-full max-w-2xl rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h2 className="font-display text-lg font-semibold">
+              <h2 className="font-display text-lg font-semibold text-[#14131A] dark:text-[#F2F2F6]">
                 Microsoft PowerPoint Direct Integration (Office.js)
               </h2>
               <button
                 type="button"
                 onClick={() => setShowAddinModal(false)}
-                className="text-xs text-[#777386] hover:text-[#17151F] dark:hover:text-[#F7F6FA]"
+                className="text-xs text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6]"
               >
                 Close
               </button>
             </div>
-            <p className="text-sm text-[#777386] dark:text-[#92909F]">
+            <p className="text-sm text-[#666474] dark:text-[#9492A2]">
               LUNA AI includes a live Office.js Taskpane Add-in that connects directly inside Microsoft PowerPoint (Desktop & Web) to create slides, rewrite selected slide text, and generate speaker notes inside your open presentation.
             </p>
-            <div className="p-4 rounded-xl bg-[#FAF9FC] dark:bg-[#191922] border border-[#E4E1EE] dark:border-[#292936] text-xs space-y-2">
-              <div className="font-semibold">Deployment & Sideload Instructions:</div>
-              <ol className="list-decimal ps-5 space-y-1 text-[#777386] dark:text-[#C5C3D1]">
+            <div className="p-4 rounded-xl bg-[#F7F7F9] dark:bg-[#202027] border border-[#E6E5EE] dark:border-[#2A2A34] text-xs space-y-2">
+              <div className="font-semibold text-[#14131A] dark:text-[#F2F2F6]">
+                Deployment & Sideload Instructions:
+              </div>
+              <ol className="list-decimal ps-5 space-y-1 text-[#666474] dark:text-[#C5C3D1]">
                 <li>Download the live Office Add-in XML manifest preconfigured for this server URL.</li>
                 <li>Open PowerPoint on the Web or PowerPoint Desktop.</li>
                 <li>Go to Home &gt; Add-ins &gt; More Add-ins &gt; Upload My Add-in (or sideload via Trusted Catalog).</li>
@@ -819,14 +848,14 @@ export function PresentationStudio({
                 href="/office-addin/taskpane.html"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-4 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] text-xs font-medium"
+                className="px-4 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6]"
               >
                 Preview Add-in Sidebar
               </a>
               <a
                 href="/api/office-addin/manifest.xml"
                 download="luna-ai-powerpoint-manifest.xml"
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#8057DC] dark:bg-[#9670F5] text-white text-xs font-semibold"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#7C52DC] dark:bg-[#9670F5] text-white text-xs font-semibold"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Download manifest.xml</span>
@@ -838,19 +867,19 @@ export function PresentationStudio({
 
       {/* Confirmation Dialog before creating an updated Google Slides copy */}
       {confirmRepushOpen && deck && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-          <div className="w-full max-w-md rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-6 space-y-4 shadow-2xl">
-            <h2 className="font-display text-lg font-semibold text-[#17151F] dark:text-[#F7F6FA]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-6 space-y-4 shadow-2xl">
+            <h2 className="font-display text-lg font-semibold text-[#14131A] dark:text-[#F2F2F6]">
               Create Updated Google Slides Deck?
             </h2>
-            <p className="text-sm text-[#777386] dark:text-[#92909F]">
+            <p className="text-sm text-[#666474] dark:text-[#9492A2]">
               This presentation already has a linked Google Slides deck. Confirm to generate a new Google Slides presentation containing your latest slide edits (your earlier file will stay untouched).
             </p>
             <div className="flex items-center justify-end gap-2.5">
               <button
                 type="button"
                 onClick={() => setConfirmRepushOpen(false)}
-                className="px-4 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] text-xs font-medium"
+                className="px-4 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6]"
               >
                 Cancel
               </button>
@@ -872,7 +901,7 @@ export function PresentationStudio({
                     setPushingSlides(false);
                   }
                 }}
-                className="px-4 py-2 rounded-xl bg-[#8057DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90"
+                className="px-4 py-2 rounded-xl bg-[#7C52DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90"
               >
                 Create in Google Slides
               </button>

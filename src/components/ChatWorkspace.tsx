@@ -2,31 +2,37 @@ import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } fro
 import {
   ArrowUp,
   Check,
+  ChevronDown,
   Code2,
+  Compass,
   Copy,
   Download,
   ExternalLink,
-  FileSpreadsheet,
   FileSearch,
   FileText,
   GitBranch,
   Globe,
   Image as ImageIcon,
   Layers,
+  ListTodo,
   Loader2,
-  MessageSquare,
   Mic,
   MicOff,
   Paperclip,
   Pencil,
   RotateCcw,
+  SlidersHorizontal,
   Square,
+  ThumbsDown,
+  ThumbsUp,
   Volume2,
   X,
 } from 'lucide-react';
+import { LunaLogo } from './LunaLogo';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { t } from '../i18n/translations';
+import { getLunaModelInfo, LUNA_MODELS } from '../lib/models';
 import {
   connectGoogleSlides,
   getGoogleAccessToken,
@@ -64,16 +70,19 @@ interface ChatWorkspaceProps {
   onEditAndResend: (messageId: string, newText: string) => Promise<void>;
   onRegenerate: (assistantMessageId: string) => Promise<void>;
   onBranchFromMessage: (message: ChatMessage) => void;
-  onExportConversation: (format: 'md' | 'json') => void;
+  onExportConversation?: (format: 'md' | 'json') => void;
   onOpenGeneratedInStudio?: (file: GeneratedChatFile) => void;
   isStreaming: boolean;
   onStopStreaming: () => void;
   language: LanguageCode;
-  defaultModel: string;
+  selectedModel: string;
+  onSelectModel: (model: string) => void;
   voiceName: string;
   onSwitchMode: (mode: WorkspaceMode) => void;
   onOpenVoiceAssistant: () => void;
 }
+
+type FeedbackValue = 'up' | 'down';
 
 export function ChatWorkspace({
   messages,
@@ -81,23 +90,33 @@ export function ChatWorkspace({
   onEditAndResend,
   onRegenerate,
   onBranchFromMessage,
-  onExportConversation,
   onOpenGeneratedInStudio,
   isStreaming,
   onStopStreaming,
   language,
-  defaultModel,
+  selectedModel,
+  onSelectModel,
   voiceName,
   onSwitchMode,
   onOpenVoiceAssistant,
 }: ChatWorkspaceProps) {
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
-  const [model, setModel] = useState(defaultModel || 'gemini-3.1-flash-lite');
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingDepth>('MINIMAL');
   const [outputTarget, setOutputTarget] = useState<ChatOutputTarget>('auto');
   const [useSearch, setUseSearch] = useState(false);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [openExportMenuMsgId, setOpenExportMenuMsgId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [feedbackMap, setFeedbackMap] = useState<Record<string, FeedbackValue>>(() => {
+    try {
+      const saved = localStorage.getItem('luna_msg_feedback');
+      return saved ? (JSON.parse(saved) as Record<string, FeedbackValue>) : {};
+    } catch {
+      return {};
+    }
+  });
   const [exportingMsgId, setExportingMsgId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editValue, setEditValue] = useState('');
@@ -110,6 +129,9 @@ export function ChatWorkspace({
   const [slidesLinksByMsgId, setSlidesLinksByMsgId] = useState<Record<string, string>>({});
   const [slidesErrorByMsgId, setSlidesErrorByMsgId] = useState<Record<string, string>>({});
 
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const attachPopoverRef = useRef<HTMLDivElement>(null);
+  const toolsPopoverRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -118,6 +140,7 @@ export function ChatWorkspace({
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const labels = t(language);
+  const isEmptyState = messages.length === 0;
 
   useEffect(() => {
     setGoogleConnected(hasGoogleSlidesAccess());
@@ -125,12 +148,62 @@ export function ChatWorkspace({
   }, []);
 
   useEffect(() => {
-    setModel(defaultModel || 'gemini-3.1-flash-lite');
-  }, [defaultModel]);
-
-  useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, isStreaming]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 192)}px`;
+  }, [input]);
+
+  useEffect(() => {
+    if (!attachMenuOpen && !toolsMenuOpen && !openExportMenuMsgId) return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
+      if (attachPopoverRef.current && !attachPopoverRef.current.contains(target)) {
+        setAttachMenuOpen(false);
+      }
+      if (toolsPopoverRef.current && !toolsPopoverRef.current.contains(target)) {
+        setToolsMenuOpen(false);
+      }
+      const el = e.target as HTMLElement;
+      if (!el.closest('[data-msg-export-menu]')) {
+        setOpenExportMenuMsgId(null);
+      }
+    };
+    const onEscape = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setAttachMenuOpen(false);
+        setToolsMenuOpen(false);
+        setOpenExportMenuMsgId(null);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onEscape);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onEscape);
+    };
+  }, [attachMenuOpen, toolsMenuOpen, openExportMenuMsgId]);
+
+  const setFeedback = (msgId: string, val: FeedbackValue) => {
+    setFeedbackMap((prev) => {
+      const next = { ...prev };
+      if (next[msgId] === val) {
+        delete next[msgId];
+      } else {
+        next[msgId] = val;
+      }
+      try {
+        localStorage.setItem('luna_msg_feedback', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
 
   const handleFilesSelected = async (e: ChangeEvent<HTMLInputElement>) => {
     const fileList = Array.from(e.target.files || []);
@@ -180,7 +253,7 @@ export function ChatWorkspace({
     await onSendMessage({
       text: trimmed,
       attachments: currentAttachments,
-      model,
+      model: selectedModel,
       thinkingLevel,
       useSearch,
       outputTarget: chosenTarget,
@@ -282,341 +355,728 @@ export function ChatWorkspace({
     }
   };
 
-  const shortcuts = [
+  // Maximum 3 concise suggested prompts for the clean home screen
+  const suggestedPrompts = [
     {
-      title: labels.shortcutChat,
-      subtitle: 'Reasoning, writing, math, or code',
-      icon: MessageSquare,
-      action: () => setInput('Explain quantum error correction clearly with an intuitive analogy and Python example.'),
-    },
-    {
-      title: labels.shortcutResearch,
-      subtitle: 'Live web grounding with verified citations',
-      icon: Globe,
-      action: () => onSwitchMode('research'),
-    },
-    {
-      title: labels.shortcutApp,
-      subtitle: 'Autonomous multi-file engineering',
+      label: 'Debug async code',
       icon: Code2,
-      action: () => onSwitchMode('coding'),
+      onClick: () => {
+        setInput('Review an async TypeScript API handler for race conditions, retries, and clean error handling.');
+        textareaRef.current?.focus();
+      },
     },
     {
-      title: labels.shortcutPresentation,
-      subtitle: 'Structured slides and real PPTX export',
-      icon: Layers,
-      action: () => onSwitchMode('presentations'),
+      label: 'Draft a PDF report',
+      icon: FileText,
+      onClick: () => {
+        setOutputTarget('pdf');
+        setInput('Create a structured 4-page executive PDF report on enterprise AI security best practices.');
+        textareaRef.current?.focus();
+      },
     },
     {
-      title: labels.shortcutDocument,
-      subtitle: 'Reports, Word DOCX, and Excel XLSX',
-      icon: FileSpreadsheet,
-      action: () => onSwitchMode('documents'),
-    },
-    {
-      title: labels.shortcutFile,
-      subtitle: 'PDF, DOCX, XLSX, PPTX, and image analysis',
-      icon: FileSearch,
-      action: () => onSwitchMode('files'),
+      label: 'Research with sources',
+      icon: Compass,
+      onClick: () => {
+        setUseSearch(true);
+        setInput('Compare 2026 renewable energy storage technologies with cited market cost figures.');
+        textareaRef.current?.focus();
+      },
     },
   ];
 
-  return (
-    <div className="flex flex-col h-full">
-      {/* Top Action Strip when active conversation */}
-      {messages.length > 0 && (
-        <div className="flex items-center justify-between px-4 sm:px-6 py-2.5 border-b border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#09090D]">
-          <div className="text-xs text-[#777386] dark:text-[#92909F] tabular-nums">
-            {messages.length} {messages.length === 1 ? 'message' : 'messages'}
-          </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onExportConversation('md')}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E4E1EE] dark:border-[#292936] text-xs font-medium text-[#777386] dark:text-[#92909F] hover:text-[#17151F] dark:hover:text-[#F7F6FA] transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>Export MD</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => onExportConversation('json')}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E4E1EE] dark:border-[#292936] text-xs font-medium text-[#777386] dark:text-[#92909F] hover:text-[#17151F] dark:hover:text-[#F7F6FA] transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" />
-              <span>JSON</span>
-            </button>
-          </div>
+  const outputTargetLabel: Record<ChatOutputTarget, string> = {
+    auto: 'Auto',
+    pdf: 'PDF',
+    docx: 'Word',
+    pptx: 'PPTX',
+  };
+
+  const renderComposer = (centered: boolean) => (
+    <div className="w-full">
+      {voiceError && (
+        <div className="mb-2 text-xs text-red-500 bg-red-500/10 border border-red-500/20 rounded-xl px-3 py-2">
+          {voiceError}
         </div>
       )}
 
-      {/* Message Stream or Welcome Screen */}
-      <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6">
-        {messages.length === 0 ? (
-          <div className="max-w-3xl mx-auto pt-8 sm:pt-14 pb-8">
-            <div className="text-center space-y-3 mb-10">
-              <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-[#17151F] dark:text-[#F7F6FA]">
-                {labels.welcomeTitle}
-              </h1>
-              <p className="text-base text-[#777386] dark:text-[#92909F] max-w-xl mx-auto">
-                {labels.welcomeSubtitle}
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-              {shortcuts.map((card) => {
-                const Icon = card.icon;
-                return (
-                  <button
-                    key={card.title}
-                    type="button"
-                    onClick={card.action}
-                    className="group text-start p-4 rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] hover:border-[#8057DC] dark:hover:border-[#9670F5] transition-colors"
-                  >
-                    <Icon className="w-5 h-5 text-[#8057DC] dark:text-[#9670F5] mb-3" />
-                    <div className="font-display text-sm font-semibold text-[#17151F] dark:text-[#F7F6FA]">
-                      {card.title}
-                    </div>
-                    <div className="mt-1 text-xs text-[#777386] dark:text-[#92909F] leading-relaxed">
-                      {card.subtitle}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ) : (
-          <div className="max-w-3xl mx-auto space-y-6">
-            {messages.map((msg) => {
-              const isUser = msg.role === 'user';
-              return (
-                <div
-                  key={msg.id}
-                  className={`flex flex-col ${isUser ? 'items-end' : 'items-start'}`}
+      {attachments.length > 0 && (
+        <div className="flex flex-wrap gap-1.5 mb-2">
+          {attachments.map((att, idx) => {
+            const isImage = att.mimeType.startsWith('image/') && att.base64Data;
+            return (
+              <div
+                key={idx}
+                className="inline-flex items-center gap-2 px-2.5 py-1 rounded-xl bg-[#F7F7F9] dark:bg-[#18181D] border border-[#E6E5EE] dark:border-[#2A2A34] text-xs"
+              >
+                {isImage ? (
+                  <img
+                    src={`data:${att.mimeType};base64,${att.base64Data}`}
+                    alt={att.name}
+                    className="w-5 h-5 rounded object-cover shrink-0"
+                  />
+                ) : (
+                  <Paperclip className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5] shrink-0" />
+                )}
+                <span className="truncate max-w-[140px] font-medium">{att.name}</span>
+                <button
+                  type="button"
+                  aria-label={`Remove ${att.name}`}
+                  onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                  className="text-[#666474] hover:text-red-500 transition-colors"
                 >
-                  <div
-                    className={`max-w-[92%] sm:max-w-[85%] rounded-2xl px-4 py-3.5 ${
-                      isUser
-                        ? 'bg-[#F1EFF6] dark:bg-[#191922] border border-[#E4E1EE] dark:border-[#292936] text-[#17151F] dark:text-[#F7F6FA]'
-                        : 'bg-transparent text-[#17151F] dark:text-[#F7F6FA] w-full'
-                    }`}
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#FFFFFF] dark:bg-[#18181D] shadow-[0_2px_16px_rgba(0,0,0,0.04)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.28)] px-3.5 sm:px-4 pt-3 pb-2.5 focus-within:border-[#7C52DC]/75 dark:focus-within:border-[#9670F5]/75 transition-colors duration-150">
+        <textarea
+          ref={textareaRef}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder={transcribing ? 'Transcribing audio...' : labels.composerPlaceholder}
+          rows={centered ? 2 : 1}
+          className={`w-full resize-none bg-transparent text-[15px] leading-relaxed text-[#14131A] dark:text-[#F2F2F6] placeholder:text-[#666474] dark:placeholder:text-[#8E8C9E] focus:outline-none ${
+            centered ? 'min-h-[54px]' : 'min-h-[38px]'
+          } max-h-48`}
+        />
+
+        <div className="mt-2 pt-1.5 flex items-center justify-between gap-2">
+          {/* Compact Left Controls Inside Input: Attachment, Voice, Tools */}
+          <div className="flex items-center gap-0.5 min-w-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={handleFilesSelected}
+            />
+            <input
+              ref={imageInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={handleFilesSelected}
+            />
+
+            {/* Single Attachment Menu (File / Image) */}
+            <div className="relative" ref={attachPopoverRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setAttachMenuOpen((o) => !o);
+                  setToolsMenuOpen(false);
+                }}
+                title="Attach file or image"
+                aria-label="Attach file or image"
+                aria-expanded={attachMenuOpen}
+                className="p-2 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors duration-150"
+              >
+                <Paperclip className="w-4 h-4" />
+              </button>
+
+              {attachMenuOpen && (
+                <div
+                  role="menu"
+                  className={`absolute start-0 w-44 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] shadow-xl p-1.5 z-30 space-y-0.5 ${
+                    centered ? 'top-full mt-2' : 'bottom-full mb-2'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAttachMenuOpen(false);
+                      fileInputRef.current?.click();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] transition-colors"
                   >
-                    {msg.attachments && msg.attachments.length > 0 && (
-                      <div className="flex flex-wrap gap-2 mb-2 text-xs text-[#777386] dark:text-[#92909F]">
-                        {msg.attachments.map((att, idx) => (
-                          <span key={idx} className="inline-flex items-center gap-1">
-                            <Paperclip className="w-3 h-3" />
-                            <span>{att.name}</span>
-                          </span>
-                        ))}
-                      </div>
-                    )}
+                    <FileText className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5]" />
+                    <span>Upload file</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAttachMenuOpen(false);
+                      imageInputRef.current?.click();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] transition-colors"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5]" />
+                    <span>Upload image</span>
+                  </button>
+                </div>
+              )}
+            </div>
 
-                    {editingId === msg.id ? (
-                      <div className="space-y-2 w-full min-w-[260px]">
-                        <textarea
-                          value={editValue}
-                          onChange={(e) => setEditValue(e.target.value)}
-                          rows={3}
-                          className="w-full p-2.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] text-sm focus:outline-none focus:border-[#8057DC]"
-                        />
-                        <div className="flex justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setEditingId(null)}
-                            className="px-3 py-1.5 rounded-lg text-xs text-[#777386] dark:text-[#92909F]"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setEditingId(null);
-                              onEditAndResend(msg.id, editValue);
-                            }}
-                            className="px-3 py-1.5 rounded-lg bg-[#8057DC] dark:bg-[#9670F5] text-white text-xs font-medium"
-                          >
-                            Save & Resend
-                          </button>
-                        </div>
-                      </div>
-                    ) : isUser ? (
-                      <p className="text-[15px] leading-relaxed whitespace-pre-wrap">{msg.content}</p>
-                    ) : (
-                      <div className="space-y-3">
-                        <MarkdownRenderer content={msg.content || (isStreaming ? '...' : '')} />
+            {/* Voice Dictation */}
+            <button
+              type="button"
+              onClick={toggleRecording}
+              title={recording ? 'Stop recording' : 'Voice input'}
+              aria-label={recording ? 'Stop voice dictation' : 'Start voice dictation'}
+              className={`p-2 rounded-[10px] transition-colors duration-150 ${
+                recording
+                  ? 'bg-red-500/15 text-red-500'
+                  : 'text-[#666474] dark:text-[#9492A2] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
+              }`}
+            >
+              {recording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            </button>
 
-                        {msg.generatedFile && (
-                          <div className="rounded-xl border border-[#8057DC]/35 dark:border-[#9670F5]/40 bg-white dark:bg-[#111116] p-3.5 space-y-2.5">
-                            <div className="flex flex-wrap items-center justify-between gap-3">
-                              <div className="flex items-center gap-3 min-w-0">
-                                <div className="w-9 h-9 rounded-lg bg-[#8057DC]/10 dark:bg-[#9670F5]/15 text-[#8057DC] dark:text-[#B8A0FF] flex items-center justify-center shrink-0 font-display text-xs font-bold uppercase">
-                                  {msg.generatedFile.format}
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="text-xs font-semibold truncate text-[#17151F] dark:text-[#F7F6FA]">
-                                    {msg.generatedFile.filename}
-                                  </div>
-                                  <div className="text-[11px] text-[#777386] dark:text-[#92909F] truncate">
-                                    {msg.generatedFile.summary} ·{' '}
-                                    {Math.max(1, Math.round(msg.generatedFile.sizeBytes / 1024))} KB
-                                    {msg.generatedFile.sources && msg.generatedFile.sources.length > 0
-                                      ? ` · ${msg.generatedFile.sources.length} web sources`
-                                      : ''}
-                                  </div>
-                                </div>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                                {(msg.generatedFile.googleSlidesUrl || slidesLinksByMsgId[msg.id]) && (
-                                  <a
-                                    href={msg.generatedFile.googleSlidesUrl || slidesLinksByMsgId[msg.id]}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-semibold hover:bg-emerald-500/15"
-                                  >
-                                    <ExternalLink className="w-3.5 h-3.5" />
-                                    <span>Open in Google Slides</span>
-                                  </a>
-                                )}
-                                {msg.generatedFile.format === 'pptx' &&
-                                  msg.generatedFile.presentationSpec &&
-                                  !(msg.generatedFile.googleSlidesUrl || slidesLinksByMsgId[msg.id]) &&
-                                  (googleConnected ? (
-                                    <button
-                                      type="button"
-                                      disabled={pushingSlidesMsgId === msg.id}
-                                      onClick={async () => {
-                                        setPushingSlidesMsgId(msg.id);
-                                        setSlidesErrorByMsgId((p) => ({ ...p, [msg.id]: '' }));
-                                        try {
-                                          const token = getGoogleAccessToken() || (await connectGoogleSlides());
-                                          const res = await createGoogleSlidesAndExportPptx(
-                                            msg.generatedFile!.presentationSpec!,
-                                            token,
-                                          );
-                                          setSlidesLinksByMsgId((p) => ({
-                                            ...p,
-                                            [msg.id]: res.googleSlidesUrl,
-                                          }));
-                                        } catch (err) {
-                                          setSlidesErrorByMsgId((p) => ({
-                                            ...p,
-                                            [msg.id]:
-                                              err instanceof Error
-                                                ? err.message
-                                                : 'Failed to create Google Slides deck.',
-                                          }));
-                                        } finally {
-                                          setPushingSlidesMsgId(null);
-                                        }
-                                      }}
-                                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#8057DC] dark:border-[#9670F5] text-xs font-medium text-[#8057DC] dark:text-[#B8A0FF] hover:bg-[#8057DC]/10 disabled:opacity-50"
-                                    >
-                                      {pushingSlidesMsgId === msg.id ? (
-                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                      ) : (
-                                        <Layers className="w-3.5 h-3.5" />
-                                      )}
-                                      <span>Create in Google Slides</span>
-                                    </button>
-                                  ) : (
-                                    <GoogleSignInButton
-                                      compact
-                                      disabled={pushingSlidesMsgId === msg.id}
-                                      onClick={async () => {
-                                        setPushingSlidesMsgId(msg.id);
-                                        setSlidesErrorByMsgId((p) => ({ ...p, [msg.id]: '' }));
-                                        try {
-                                          const token = await connectGoogleSlides();
-                                          const res = await createGoogleSlidesAndExportPptx(
-                                            msg.generatedFile!.presentationSpec!,
-                                            token,
-                                          );
-                                          setSlidesLinksByMsgId((p) => ({
-                                            ...p,
-                                            [msg.id]: res.googleSlidesUrl,
-                                          }));
-                                        } catch (err) {
-                                          setSlidesErrorByMsgId((p) => ({
-                                            ...p,
-                                            [msg.id]:
-                                              err instanceof Error
-                                                ? err.message
-                                                : 'Google Slides connection cancelled.',
-                                          }));
-                                        } finally {
-                                          setPushingSlidesMsgId(null);
-                                        }
-                                      }}
-                                    />
-                                  ))}
-                                {onOpenGeneratedInStudio && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const linkedUrl =
-                                        msg.generatedFile!.googleSlidesUrl || slidesLinksByMsgId[msg.id];
-                                      if (linkedUrl && msg.generatedFile!.presentationSpec) {
-                                        onOpenGeneratedInStudio({
-                                          ...msg.generatedFile!,
-                                          googleSlidesUrl: linkedUrl,
-                                          presentationSpec: {
-                                            ...msg.generatedFile!.presentationSpec,
-                                            googleSlidesUrl: linkedUrl,
-                                          },
-                                        });
-                                      } else {
-                                        onOpenGeneratedInStudio(msg.generatedFile!);
-                                      }
-                                    }}
-                                    className="px-2.5 py-1.5 rounded-lg border border-[#E4E1EE] dark:border-[#292936] text-xs font-medium hover:border-[#8057DC]"
-                                  >
-                                    Edit in Studio
-                                  </button>
-                                )}
-                                <button
-                                  type="button"
-                                  onClick={() => exportExistingChatFile(msg.generatedFile!)}
-                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#8057DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90"
-                                >
-                                  <Download className="w-3.5 h-3.5" />
-                                  <span>Download .{msg.generatedFile.format.toUpperCase()}</span>
-                                </button>
-                              </div>
-                            </div>
-                            {slidesErrorByMsgId[msg.id] && (
-                              <p className="text-[11px] text-red-500">{slidesErrorByMsgId[msg.id]}</p>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
+            {/* Single Clean Tools Menu Inside Input */}
+            <div className="relative" ref={toolsPopoverRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setToolsMenuOpen((o) => !o);
+                  setAttachMenuOpen(false);
+                }}
+                aria-expanded={toolsMenuOpen}
+                aria-haspopup="menu"
+                title={labels.tools}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-xs font-medium transition-colors duration-150 ${
+                  useSearch || outputTarget !== 'auto'
+                    ? 'bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]'
+                    : 'text-[#666474] dark:text-[#9492A2] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>{labels.tools}</span>
+              </button>
 
-                    {msg.citations && msg.citations.length > 0 && (
-                      <div className="mt-4 pt-3 border-t border-[#E4E1EE] dark:border-[#292936]">
-                        <div className="text-xs font-medium text-[#777386] dark:text-[#92909F] mb-1.5">
-                          Sources
-                        </div>
-                        <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-xs">
-                          {msg.citations.map((c: Citation, idx: number) => (
-                            <a
-                              key={idx}
-                              href={c.uri}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-[#8057DC] dark:text-[#B8A0FF] hover:underline"
-                            >
-                              <span>{c.title}</span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
-                          ))}
-                        </div>
-                      </div>
-                    )}
+              {toolsMenuOpen && (
+                <div
+                  role="menu"
+                  className={`absolute start-0 w-64 max-w-[calc(100vw-2rem)] rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] shadow-xl p-2 z-30 space-y-2 ${
+                    centered ? 'top-full mt-2' : 'bottom-full mb-2'
+                  }`}
+                >
+                  {/* Web Search & Voice Mode */}
+                  <div className="space-y-0.5">
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={useSearch}
+                      onClick={() => setUseSearch((v) => !v)}
+                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-[10px] text-xs font-medium transition-colors ${
+                        useSearch
+                          ? 'bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]'
+                          : 'text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Globe className="w-3.5 h-3.5" />
+                        <span>{labels.webSearch}</span>
+                      </span>
+                      {useSearch && <Check className="w-3.5 h-3.5" />}
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        onOpenVoiceAssistant();
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] transition-colors"
+                    >
+                      <Volume2 className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5]" />
+                      <span>{labels.voiceAssistant}</span>
+                    </button>
                   </div>
 
-                  {/* Message Action Controls */}
-                  <div className="mt-1.5 flex items-center gap-1.5 text-xs text-[#777386] dark:text-[#92909F]">
+                  {/* Direct File Output */}
+                  <div className="pt-1.5 border-t border-[#E6E5EE] dark:border-[#2A2A34]">
+                    <div className="px-2.5 py-1 text-[11px] font-medium text-[#666474] dark:text-[#9492A2]">
+                      Output Format
+                    </div>
+                    <div className="grid grid-cols-2 gap-1">
+                      {(
+                        [
+                          { id: 'auto', label: 'Auto' },
+                          { id: 'pdf', label: 'PDF' },
+                          { id: 'docx', label: 'Word' },
+                          { id: 'pptx', label: 'Slides' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => {
+                            setOutputTarget(opt.id);
+                            setToolsMenuOpen(false);
+                          }}
+                          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium text-start transition-colors ${
+                            outputTarget === opt.id
+                              ? 'bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]'
+                              : 'text-[#4B4958] dark:text-[#C5C3D1] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Reasoning Depth */}
+                  <div className="pt-1.5 border-t border-[#E6E5EE] dark:border-[#2A2A34] px-2.5 py-1 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[#666474] dark:text-[#9492A2]">
+                      Reasoning
+                    </span>
+                    <select
+                      value={thinkingLevel}
+                      onChange={(e) => setThinkingLevel(e.target.value as ThinkingDepth)}
+                      aria-label="Reasoning Depth"
+                      className="px-2 py-1 rounded-lg border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#121215] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] focus:outline-none cursor-pointer"
+                    >
+                      <option value="MINIMAL">Instant</option>
+                      <option value="LOW">Fast</option>
+                      <option value="MEDIUM">Balanced</option>
+                      <option value="HIGH">Deep</option>
+                      <option value="XHIGH">Max</option>
+                    </select>
+                  </div>
+
+                  {/* Open Specialized Workspace */}
+                  <div className="pt-1.5 border-t border-[#E6E5EE] dark:border-[#2A2A34]">
+                    <div className="px-2.5 py-1 text-[11px] font-medium text-[#666474] dark:text-[#9492A2]">
+                      Open Workspace
+                    </div>
+                    <div className="grid grid-cols-1 gap-0.5 max-h-44 overflow-y-auto">
+                      {(
+                        [
+                          { id: 'coding', label: labels.codingAgent, icon: Code2 },
+                          { id: 'documents', label: labels.documentStudio, icon: FileText },
+                          { id: 'presentations', label: labels.presentationStudio, icon: Layers },
+                          { id: 'research', label: labels.deepResearch, icon: Compass },
+                          { id: 'images', label: labels.imageStudio, icon: ImageIcon },
+                          { id: 'websites', label: labels.websiteBuilder, icon: Globe },
+                          { id: 'planning', label: labels.planningMode, icon: ListTodo },
+                          { id: 'files', label: labels.fileAnalysis, icon: FileSearch },
+                        ] as const
+                      ).map((item) => {
+                        const Icon = item.icon;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setToolsMenuOpen(false);
+                              onSwitchMode(item.id);
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-xs font-medium text-[#4B4958] dark:text-[#C5C3D1] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors"
+                          >
+                            <Icon className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5]" />
+                            <span>{item.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {useSearch && (
+              <button
+                type="button"
+                onClick={() => setUseSearch(false)}
+                title="Disable Web Search"
+                className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]"
+              >
+                <Globe className="w-3 h-3" />
+                <span>Search</span>
+                <X className="w-3 h-3" />
+              </button>
+            )}
+
+            {outputTarget !== 'auto' && (
+              <button
+                type="button"
+                onClick={() => setOutputTarget('auto')}
+                title="Reset output format"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]"
+              >
+                <span>{outputTargetLabel[outputTarget]}</span>
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+
+          {/* Right Controls Inside Input: Single Compact Model Selector + Send / Stop */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="relative inline-flex items-center">
+              <select
+                value={selectedModel}
+                onChange={(e) => onSelectModel(e.target.value)}
+                aria-label="Select AI Model"
+                className="appearance-none ps-2.5 pe-6 py-1.5 rounded-lg bg-transparent hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] text-xs font-medium text-[#595766] dark:text-[#A3A1B0] hover:text-[#14131A] dark:hover:text-[#F2F2F6] focus:outline-none cursor-pointer transition-colors duration-150"
+              >
+                {LUNA_MODELS.map((m) => (
+                  <option key={m.id} value={m.id} className="bg-white dark:bg-[#18181D]">
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="w-3 h-3 text-[#666474] dark:text-[#9492A2] pointer-events-none absolute end-1.5" />
+            </div>
+
+            {isStreaming ? (
+              <button
+                type="button"
+                onClick={onStopStreaming}
+                aria-label={labels.stop}
+                title={labels.stop}
+                className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-[#14131A] dark:bg-[#F2F2F6] text-white dark:text-[#121215] hover:opacity-90 transition-opacity duration-150"
+              >
+                <Square className="w-3 h-3 fill-current" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSubmit}
+                disabled={!input.trim() && attachments.length === 0}
+                aria-label={labels.send}
+                title={labels.send}
+                className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-[#7C52DC] hover:bg-[#6B42CB] dark:bg-[#9670F5] dark:hover:bg-[#A483F8] text-white transition-colors duration-150 disabled:opacity-30 disabled:cursor-not-allowed"
+              >
+                <ArrowUp className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  /* HOME SCREEN: Centered Greeting, Centered Large Input, and at most 3 small suggested prompts */
+  if (isEmptyState) {
+    return (
+      <div className="flex-1 h-full flex flex-col items-center justify-center px-4 sm:px-6 pb-10 overflow-y-auto overflow-x-hidden bg-[#FFFFFF] dark:bg-[#121215]">
+        <div className="w-full max-w-[700px] mx-auto flex flex-col items-center">
+          <div className="mb-4">
+            <LunaLogo size={32} showWordmark={false} />
+          </div>
+
+          <h1 className="font-display text-2xl sm:text-[30px] font-semibold tracking-tight text-center text-[#14131A] dark:text-[#F2F2F6] mb-6 text-balance">
+            {labels.welcomeTitle}
+          </h1>
+
+          {renderComposer(true)}
+
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+            {suggestedPrompts.slice(0, 3).map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={item.onClick}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#24242E] bg-[#F7F7F9]/65 dark:bg-[#16161B] hover:bg-white dark:hover:bg-[#1E1E25] hover:border-[#7C52DC]/50 dark:hover:border-[#9670F5]/50 text-xs font-medium text-[#4B4958] dark:text-[#B4B2C2] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors duration-150"
+                >
+                  <Icon className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5] shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  /* CHAT SCREEN: Clean Centered Stream + Fixed Bottom Composer */
+  return (
+    <div className="flex flex-col h-full bg-[#FFFFFF] dark:bg-[#121215] overflow-x-hidden">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 sm:px-6 pt-5 pb-4">
+        <div className="max-w-3xl mx-auto space-y-6 pb-2">
+          {messages.map((msg, msgIndex) => {
+            const isUser = msg.role === 'user';
+            const isLastAssistantStreaming =
+              !isUser && isStreaming && msgIndex === messages.length - 1;
+            const isLatestMessage = msgIndex === messages.length - 1;
+            const feedback = feedbackMap[msg.id];
+            const msgModelLabel = getLunaModelInfo(msg.model || selectedModel).label;
+
+            return (
+              <div
+                key={msg.id}
+                className={`group flex flex-col min-w-0 ${isUser ? 'items-end' : 'items-start'}`}
+              >
+                {!isUser && (
+                  <div className="flex items-center gap-2 mb-1.5 text-xs text-[#666474] dark:text-[#9492A2]">
+                    <LunaLogo size={18} showWordmark={false} />
+                    <span className="font-display font-medium text-[#14131A] dark:text-[#F2F2F6]">
+                      LUNA
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{msgModelLabel}</span>
+                    {isLastAssistantStreaming && (
+                      <Loader2 className="w-3 h-3 animate-spin text-[#7C52DC] dark:text-[#9670F5]" />
+                    )}
+                  </div>
+                )}
+
+                <div
+                  className={`min-w-0 ${
+                    isUser
+                      ? 'max-w-[90%] sm:max-w-[78%] px-4 py-2.5 rounded-2xl bg-[#F1F0F6] dark:bg-[#202027] text-[#14131A] dark:text-[#F2F2F6]'
+                      : 'w-full px-0.5 py-0.5 text-[#14131A] dark:text-[#F2F2F6]'
+                  }`}
+                >
+                  {msg.attachments && msg.attachments.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mb-2 text-xs text-[#666474] dark:text-[#9492A2]">
+                      {msg.attachments.map((att, idx) => (
+                        <span
+                          key={idx}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[10px] bg-white/80 dark:bg-[#18181D] border border-[#E6E5EE] dark:border-[#2A2A34]"
+                        >
+                          <Paperclip className="w-3 h-3 text-[#7C52DC] dark:text-[#9670F5]" />
+                          <span className="truncate max-w-[180px]">{att.name}</span>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {editingId === msg.id ? (
+                    <div className="space-y-2 w-full min-w-[240px]">
+                      <textarea
+                        value={editValue}
+                        onChange={(e) => setEditValue(e.target.value)}
+                        rows={3}
+                        className="w-full p-2.5 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] text-sm focus:outline-none focus:border-[#7C52DC]"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          className="px-3 py-1.5 rounded-[10px] text-xs text-[#666474] dark:text-[#9492A2] hover:bg-black/5 dark:hover:bg-white/5"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(null);
+                            onEditAndResend(msg.id, editValue);
+                          }}
+                          className="px-3 py-1.5 rounded-[10px] bg-[#7C52DC] dark:bg-[#9670F5] text-white text-xs font-medium hover:opacity-90"
+                        >
+                          Save & Resend
+                        </button>
+                      </div>
+                    </div>
+                  ) : isUser ? (
+                    <p className="text-[15px] leading-relaxed whitespace-pre-wrap break-words">
+                      {msg.content}
+                    </p>
+                  ) : !msg.content && isLastAssistantStreaming ? (
+                    <div className="space-y-2.5 py-1.5 max-w-xl" aria-label="Generating response">
+                      <div className="h-3.5 w-[88%] rounded-md bg-[#F1F0F6] dark:bg-[#202027] luna-skeleton" />
+                      <div className="h-3.5 w-[72%] rounded-md bg-[#F1F0F6] dark:bg-[#202027] luna-skeleton" />
+                      <div className="h-3.5 w-[48%] rounded-md bg-[#F1F0F6] dark:bg-[#202027] luna-skeleton" />
+                    </div>
+                  ) : (
+                    <div className="space-y-3 min-w-0">
+                      <MarkdownRenderer
+                        content={msg.content}
+                        isStreaming={isLastAssistantStreaming}
+                      />
+
+                      {msg.generatedFile && (
+                        <div className="rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#18181D] p-3.5 space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-9 h-9 rounded-[10px] bg-[#7C52DC]/10 dark:bg-[#9670F5]/15 text-[#7C52DC] dark:text-[#C4AEFF] flex items-center justify-center shrink-0 font-display text-xs font-bold uppercase">
+                                {msg.generatedFile.format}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold truncate text-[#14131A] dark:text-[#F2F2F6]">
+                                  {msg.generatedFile.filename}
+                                </div>
+                                <div className="text-[11px] text-[#666474] dark:text-[#9492A2] truncate tabular-nums">
+                                  {msg.generatedFile.summary} ·{' '}
+                                  {Math.max(1, Math.round(msg.generatedFile.sizeBytes / 1024))} KB
+                                  {msg.generatedFile.sources && msg.generatedFile.sources.length > 0
+                                    ? ` · ${msg.generatedFile.sources.length} sources`
+                                    : ''}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {(msg.generatedFile.googleSlidesUrl || slidesLinksByMsgId[msg.id]) && (
+                                <a
+                                  href={msg.generatedFile.googleSlidesUrl || slidesLinksByMsgId[msg.id]}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] border border-emerald-500/40 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-semibold hover:bg-emerald-500/15"
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                  <span>Open in Google Slides</span>
+                                </a>
+                              )}
+                              {msg.generatedFile.format === 'pptx' &&
+                                msg.generatedFile.presentationSpec &&
+                                !(msg.generatedFile.googleSlidesUrl || slidesLinksByMsgId[msg.id]) &&
+                                (googleConnected ? (
+                                  <button
+                                    type="button"
+                                    disabled={pushingSlidesMsgId === msg.id}
+                                    onClick={async () => {
+                                      setPushingSlidesMsgId(msg.id);
+                                      setSlidesErrorByMsgId((p) => ({ ...p, [msg.id]: '' }));
+                                      try {
+                                        const token =
+                                          getGoogleAccessToken() || (await connectGoogleSlides());
+                                        const res = await createGoogleSlidesAndExportPptx(
+                                          msg.generatedFile!.presentationSpec!,
+                                          token,
+                                        );
+                                        setSlidesLinksByMsgId((p) => ({
+                                          ...p,
+                                          [msg.id]: res.googleSlidesUrl,
+                                        }));
+                                      } catch (err) {
+                                        setSlidesErrorByMsgId((p) => ({
+                                          ...p,
+                                          [msg.id]:
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'Failed to create Google Slides deck.',
+                                        }));
+                                      } finally {
+                                        setPushingSlidesMsgId(null);
+                                      }
+                                    }}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] border border-[#7C52DC] dark:border-[#9670F5] text-xs font-medium text-[#7C52DC] dark:text-[#C4AEFF] hover:bg-[#7C52DC]/10 disabled:opacity-50"
+                                  >
+                                    {pushingSlidesMsgId === msg.id ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Layers className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>Create in Google Slides</span>
+                                  </button>
+                                ) : (
+                                  <GoogleSignInButton
+                                    compact
+                                    disabled={pushingSlidesMsgId === msg.id}
+                                    onClick={async () => {
+                                      setPushingSlidesMsgId(msg.id);
+                                      setSlidesErrorByMsgId((p) => ({ ...p, [msg.id]: '' }));
+                                      try {
+                                        const token = await connectGoogleSlides();
+                                        const res = await createGoogleSlidesAndExportPptx(
+                                          msg.generatedFile!.presentationSpec!,
+                                          token,
+                                        );
+                                        setSlidesLinksByMsgId((p) => ({
+                                          ...p,
+                                          [msg.id]: res.googleSlidesUrl,
+                                        }));
+                                      } catch (err) {
+                                        setSlidesErrorByMsgId((p) => ({
+                                          ...p,
+                                          [msg.id]:
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'Google Slides connection cancelled.',
+                                        }));
+                                      } finally {
+                                        setPushingSlidesMsgId(null);
+                                      }
+                                    }}
+                                  />
+                                ))}
+                              {onOpenGeneratedInStudio && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const linkedUrl =
+                                      msg.generatedFile!.googleSlidesUrl || slidesLinksByMsgId[msg.id];
+                                    if (linkedUrl && msg.generatedFile!.presentationSpec) {
+                                      onOpenGeneratedInStudio({
+                                        ...msg.generatedFile!,
+                                        googleSlidesUrl: linkedUrl,
+                                        presentationSpec: {
+                                          ...msg.generatedFile!.presentationSpec,
+                                          googleSlidesUrl: linkedUrl,
+                                        },
+                                      });
+                                    } else {
+                                      onOpenGeneratedInStudio(msg.generatedFile!);
+                                    }
+                                  }}
+                                  className="px-2.5 py-1.5 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#121215] text-xs font-medium hover:border-[#7C52DC] transition-colors"
+                                >
+                                  Edit in Studio
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => exportExistingChatFile(msg.generatedFile!)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[#7C52DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90 transition-opacity"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Download .{msg.generatedFile.format.toUpperCase()}</span>
+                              </button>
+                            </div>
+                          </div>
+                          {slidesErrorByMsgId[msg.id] && (
+                            <p className="text-[11px] text-red-500">{slidesErrorByMsgId[msg.id]}</p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Grounded Citations */}
+                  {msg.citations && msg.citations.length > 0 && (
+                    <div className="mt-3.5 pt-2.5 border-t border-[#E6E5EE]/70 dark:border-[#2A2A34]/70">
+                      <div className="text-[11px] font-medium text-[#666474] dark:text-[#9492A2] mb-1.5">
+                        Sources ({msg.citations.length})
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs">
+                        {msg.citations.map((c: Citation, idx: number) => (
+                          <a
+                            key={idx}
+                            href={c.uri}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9]/70 dark:bg-[#18181D] hover:border-[#7C52DC]/60 dark:hover:border-[#9670F5]/60 transition-colors duration-150"
+                          >
+                            <span className="truncate font-medium text-[#14131A] dark:text-[#F2F2F6]">
+                              <span className="text-[#7C52DC] dark:text-[#B8A0FF] me-1.5 tabular-nums">
+                                [{idx + 1}]
+                              </span>
+                              {c.title}
+                            </span>
+                            <ExternalLink className="w-3 h-3 shrink-0 text-[#666474] dark:text-[#9492A2]" />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Compact Message Actions */}
+                {(!isLastAssistantStreaming || msg.content.length > 0) && (
+                  <div
+                    className={`mt-1 flex flex-wrap items-center gap-0.5 text-xs text-[#666474] dark:text-[#8E8C9E] transition-opacity duration-150 ${
+                      isLatestMessage || openExportMenuMsgId === msg.id
+                        ? 'opacity-100'
+                        : 'opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100'
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={async () => {
@@ -624,8 +1084,9 @@ export function ChatWorkspace({
                         setCopiedId(msg.id);
                         setTimeout(() => setCopiedId(null), 1600);
                       }}
-                      className="p-1.5 rounded-lg hover:bg-[#F1EFF6] dark:hover:bg-[#191922] transition-colors"
+                      className="p-1.5 rounded-lg hover:bg-[#F1F0F6] dark:hover:bg-[#1C1C22] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors duration-150"
                       title="Copy"
+                      aria-label="Copy message"
                     >
                       {copiedId === msg.id ? (
                         <Check className="w-3.5 h-3.5 text-emerald-500" />
@@ -641,8 +1102,9 @@ export function ChatWorkspace({
                           setEditingId(msg.id);
                           setEditValue(msg.content);
                         }}
-                        className="p-1.5 rounded-lg hover:bg-[#F1EFF6] dark:hover:bg-[#191922] transition-colors"
-                        title="Edit message"
+                        className="p-1.5 rounded-lg hover:bg-[#F1F0F6] dark:hover:bg-[#1C1C22] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors duration-150"
+                        title="Edit & resend"
+                        aria-label="Edit message"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                       </button>
@@ -652,272 +1114,160 @@ export function ChatWorkspace({
                           type="button"
                           onClick={() => onRegenerate(msg.id)}
                           disabled={isStreaming}
-                          className="p-1.5 rounded-lg hover:bg-[#F1EFF6] dark:hover:bg-[#191922] transition-colors disabled:opacity-40"
+                          className="p-1.5 rounded-lg hover:bg-[#F1F0F6] dark:hover:bg-[#1C1C22] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors duration-150 disabled:opacity-40"
                           title="Regenerate response"
+                          aria-label="Regenerate response"
                         >
                           <RotateCcw className="w-3.5 h-3.5" />
                         </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setFeedback(msg.id, 'up')}
+                          aria-pressed={feedback === 'up'}
+                          title={labels.helpful}
+                          aria-label={labels.helpful}
+                          className={`p-1.5 rounded-lg hover:bg-[#F1F0F6] dark:hover:bg-[#1C1C22] transition-colors duration-150 ${
+                            feedback === 'up'
+                              ? 'text-[#7C52DC] dark:text-[#9670F5]'
+                              : 'hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
+                          }`}
+                        >
+                          <ThumbsUp className="w-3.5 h-3.5" />
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setFeedback(msg.id, 'down')}
+                          aria-pressed={feedback === 'down'}
+                          title={labels.notHelpful}
+                          aria-label={labels.notHelpful}
+                          className={`p-1.5 rounded-lg hover:bg-[#F1F0F6] dark:hover:bg-[#1C1C22] transition-colors duration-150 ${
+                            feedback === 'down'
+                              ? 'text-red-500'
+                              : 'hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
+                          }`}
+                        >
+                          <ThumbsDown className="w-3.5 h-3.5" />
+                        </button>
+
                         <button
                           type="button"
                           onClick={() => handleReadAloud(msg)}
-                          className={`p-1.5 rounded-lg hover:bg-[#F1EFF6] dark:hover:bg-[#191922] transition-colors ${
-                            speakingId === msg.id ? 'text-[#8057DC] dark:text-[#9670F5]' : ''
+                          className={`p-1.5 rounded-lg hover:bg-[#F1F0F6] dark:hover:bg-[#1C1C22] transition-colors duration-150 ${
+                            speakingId === msg.id
+                              ? 'text-[#7C52DC] dark:text-[#9670F5]'
+                              : 'hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
                           }`}
                           title="Listen"
+                          aria-label="Listen to response"
                         >
                           <Volume2 className="w-3.5 h-3.5" />
                         </button>
+
                         <button
                           type="button"
                           onClick={() => onBranchFromMessage(msg)}
-                          className="p-1.5 rounded-lg hover:bg-[#F1EFF6] dark:hover:bg-[#191922] transition-colors"
-                          title="Branch conversation from here"
+                          className="p-1.5 rounded-lg hover:bg-[#F1F0F6] dark:hover:bg-[#1C1C22] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors duration-150"
+                          title="Branch conversation"
+                          aria-label="Branch conversation"
                         >
                           <GitBranch className="w-3.5 h-3.5" />
                         </button>
 
                         {msg.content && !isStreaming && (
-                          <div className="inline-flex items-center gap-1 ms-1 ps-2 border-s border-[#E4E1EE] dark:border-[#292936]">
-                            {(['pdf', 'docx', 'pptx'] as const).map((fmt) => {
-                              const key = `${msg.id}_${fmt}`;
-                              return (
-                                <button
-                                  key={fmt}
-                                  type="button"
-                                  disabled={exportingMsgId !== null}
-                                    onClick={async () => {
-                                      setExportingMsgId(key);
-                                      try {
-                                        const titleLine =
-                                          msg.content.split('\n').find((l) => l.trim().length > 0) ||
-                                          'LUNA AI Output';
-                                        const result = await exportMarkdownMessageDirectly(
-                                          fmt,
-                                          titleLine,
-                                          msg.content,
-                                          language,
-                                        );
-                                        if (result?.googleSlidesUrl) {
-                                          setSlidesLinksByMsgId((p) => ({
-                                            ...p,
-                                            [msg.id]: result.googleSlidesUrl!,
-                                          }));
+                          <div className="relative" data-msg-export-menu>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenExportMenuMsgId((cur) => (cur === msg.id ? null : msg.id))
+                              }
+                              title="Export response"
+                              aria-label="Export response"
+                              className="p-1.5 rounded-lg hover:bg-[#F1F0F6] dark:hover:bg-[#1C1C22] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors duration-150"
+                            >
+                              {exportingMsgId?.startsWith(`${msg.id}_`) ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin text-[#7C52DC] dark:text-[#9670F5]" />
+                              ) : (
+                                <Download className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+
+                            {openExportMenuMsgId === msg.id && (
+                              <div className="absolute bottom-full end-0 mb-1.5 w-36 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] shadow-lg p-1 z-20 space-y-0.5">
+                                {(['pdf', 'docx', 'pptx'] as const).map((fmt) => {
+                                  const key = `${msg.id}_${fmt}`;
+                                  return (
+                                    <button
+                                      key={fmt}
+                                      type="button"
+                                      disabled={exportingMsgId !== null}
+                                      onClick={async () => {
+                                        setOpenExportMenuMsgId(null);
+                                        setExportingMsgId(key);
+                                        try {
+                                          const titleLine =
+                                            msg.content
+                                              .split('\n')
+                                              .find((l) => l.trim().length > 0) || 'LUNA AI Output';
+                                          const result = await exportMarkdownMessageDirectly(
+                                            fmt,
+                                            titleLine,
+                                            msg.content,
+                                            language,
+                                          );
+                                          if (result?.googleSlidesUrl) {
+                                            setSlidesLinksByMsgId((p) => ({
+                                              ...p,
+                                              [msg.id]: result.googleSlidesUrl!,
+                                            }));
+                                          }
+                                        } finally {
+                                          setExportingMsgId(null);
                                         }
-                                      } finally {
-                                        setExportingMsgId(null);
-                                      }
-                                    }}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-[#F1EFF6] dark:hover:bg-[#191922] text-[11px] font-medium text-[#777386] dark:text-[#92909F] hover:text-[#8057DC] dark:hover:text-[#B8A0FF] transition-colors disabled:opacity-40"
-                                  title={`Download directly as ${fmt.toUpperCase()}`}
-                                >
-                                  {exportingMsgId === key ? (
-                                    <Loader2 className="w-3 h-3 animate-spin" />
-                                  ) : (
-                                    <FileText className="w-3 h-3" />
-                                  )}
-                                  <span>{fmt === 'docx' ? 'Word' : fmt.toUpperCase()}</span>
-                                </button>
-                              );
-                            })}
-                            {slidesLinksByMsgId[msg.id] && !msg.generatedFile && (
-                              <a
-                                href={slidesLinksByMsgId[msg.id]}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
-                              >
-                                <ExternalLink className="w-3 h-3" />
-                                <span>Google Slides</span>
-                              </a>
+                                      }}
+                                      className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] disabled:opacity-40"
+                                    >
+                                      <span>
+                                        {fmt === 'pdf'
+                                          ? 'Export PDF'
+                                          : fmt === 'docx'
+                                            ? 'Export Word'
+                                            : 'Export Slides'}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
                             )}
                           </div>
+                        )}
+
+                        {slidesLinksByMsgId[msg.id] && !msg.generatedFile && (
+                          <a
+                            href={slidesLinksByMsgId[msg.id]}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-emerald-600 dark:text-emerald-400 hover:underline"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>Google Slides</span>
+                          </a>
                         )}
                       </>
                     )}
                   </div>
-                </div>
-              );
-            })}
-            <div ref={bottomRef} />
-          </div>
-        )}
+                )}
+              </div>
+            );
+          })}
+          <div ref={bottomRef} />
+        </div>
       </div>
 
-      {/* Large Message Composer */}
-      <div className="px-4 sm:px-6 pb-4 pt-2 bg-[#FAF9FC] dark:bg-[#09090D]">
-        <div className="max-w-3xl mx-auto">
-          {voiceError && (
-            <div className="mb-2 text-xs text-red-500 bg-red-500/10 border border-red-500/20 rounded-xl px-3 py-2">
-              {voiceError}
-            </div>
-          )}
-
-          {attachments.length > 0 && (
-            <div className="flex flex-wrap gap-2 mb-2.5">
-              {attachments.map((att, idx) => (
-                <div
-                  key={idx}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white dark:bg-[#111116] border border-[#E4E1EE] dark:border-[#292936] text-xs"
-                >
-                  <Paperclip className="w-3.5 h-3.5 text-[#8057DC] dark:text-[#9670F5]" />
-                  <span className="truncate max-w-[160px]">{att.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                    className="text-[#777386] hover:text-red-500"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-3 focus-within:border-[#8057DC] dark:focus-within:border-[#9670F5] transition-colors">
-            <textarea
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder={
-                transcribing ? 'Transcribing audio...' : labels.composerPlaceholder
-              }
-              rows={2}
-              className="w-full resize-none bg-transparent text-[15px] text-[#17151F] dark:text-[#F7F6FA] placeholder:text-[#777386] dark:placeholder:text-[#92909F] focus:outline-none max-h-48"
-            />
-
-            <div className="mt-2 pt-2 border-t border-[#E4E1EE]/70 dark:border-[#292936]/70 flex flex-wrap items-center justify-between gap-2">
-              {/* Left tools: Attachment, Image, Voice, Web Search, Model, Thinking */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={handleFilesSelected}
-                />
-                <input
-                  ref={imageInputRef}
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  className="hidden"
-                  onChange={handleFilesSelected}
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Attach file"
-                  className="p-2 rounded-xl text-[#777386] dark:text-[#92909F] hover:bg-[#F1EFF6] dark:hover:bg-[#191922] hover:text-[#17151F] dark:hover:text-[#F7F6FA] transition-colors"
-                >
-                  <Paperclip className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => imageInputRef.current?.click()}
-                  title="Upload image"
-                  className="p-2 rounded-xl text-[#777386] dark:text-[#92909F] hover:bg-[#F1EFF6] dark:hover:bg-[#191922] hover:text-[#17151F] dark:hover:text-[#F7F6FA] transition-colors"
-                >
-                  <ImageIcon className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleRecording}
-                  title={recording ? 'Stop recording' : 'Voice dictation'}
-                  className={`p-2 rounded-xl transition-colors ${
-                    recording
-                      ? 'bg-red-500/15 text-red-500'
-                      : 'text-[#777386] dark:text-[#92909F] hover:bg-[#F1EFF6] dark:hover:bg-[#191922] hover:text-[#17151F] dark:hover:text-[#F7F6FA]'
-                  }`}
-                >
-                  {recording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenVoiceAssistant}
-                  title={labels.voiceAssistant}
-                  className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium text-[#777386] dark:text-[#92909F] hover:bg-[#F1EFF6] dark:hover:bg-[#191922] hover:text-[#17151F] dark:hover:text-[#F7F6FA] transition-colors"
-                >
-                  <Volume2 className="w-3.5 h-3.5" />
-                  <span>Voice</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setUseSearch(!useSearch)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors ${
-                    useSearch
-                      ? 'border-[#8057DC] dark:border-[#9670F5] bg-[#8057DC]/10 dark:bg-[#9670F5]/15 text-[#8057DC] dark:text-[#B8A0FF]'
-                      : 'border-transparent text-[#777386] dark:text-[#92909F] hover:bg-[#F1EFF6] dark:hover:bg-[#191922]'
-                  }`}
-                >
-                  <Globe className="w-3.5 h-3.5" />
-                  <span className="whitespace-nowrap">{labels.webSearch}</span>
-                </button>
-
-                <select
-                  value={outputTarget}
-                  onChange={(e) => setOutputTarget(e.target.value as ChatOutputTarget)}
-                  aria-label="Direct Output Format"
-                  className={`px-2.5 py-1.5 rounded-xl border text-xs font-medium focus:outline-none transition-colors ${
-                    outputTarget !== 'auto'
-                      ? 'border-[#8057DC] dark:border-[#9670F5] bg-[#8057DC]/10 dark:bg-[#9670F5]/15 text-[#8057DC] dark:text-[#B8A0FF]'
-                      : 'border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-[#17151F] dark:text-[#F7F6FA]'
-                  }`}
-                >
-                  <option value="auto">Auto (Chat / File)</option>
-                  <option value="pdf">Direct PDF</option>
-                  <option value="docx">Direct Word (.docx)</option>
-                  <option value="pptx">Direct PowerPoint (.pptx)</option>
-                </select>
-
-                <select
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  aria-label="Select AI Model"
-                  className="px-2.5 py-1.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-xs font-medium text-[#17151F] dark:text-[#F7F6FA] focus:outline-none"
-                >
-                  <option value="gemini-3.1-flash-lite">LUNA Swift (Fastest)</option>
-                  <option value="gemini-4-hydrogen">LUNA Hydrogen</option>
-                </select>
-
-                <select
-                  value={thinkingLevel}
-                  onChange={(e) => setThinkingLevel(e.target.value as ThinkingDepth)}
-                  aria-label="Reasoning Depth"
-                  className="hidden sm:block px-2.5 py-1.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-xs font-medium text-[#17151F] dark:text-[#F7F6FA] focus:outline-none"
-                >
-                  <option value="MINIMAL">Instant</option>
-                  <option value="LOW">Fast</option>
-                  <option value="MEDIUM">Balanced</option>
-                  <option value="HIGH">Deep</option>
-                  <option value="XHIGH">Max</option>
-                </select>
-              </div>
-
-              {/* Right action: Stop or Send */}
-              {isStreaming ? (
-                <button
-                  type="button"
-                  onClick={onStopStreaming}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#17151F] dark:bg-[#F7F6FA] text-white dark:text-[#09090D] text-xs font-semibold hover:opacity-90 transition-opacity"
-                >
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                  <span>{labels.stop}</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleSubmit}
-                  disabled={!input.trim() && attachments.length === 0}
-                  aria-label={labels.send}
-                  className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-[#8057DC] dark:bg-[#9670F5] text-white hover:opacity-90 transition-opacity disabled:opacity-40"
-                >
-                  <ArrowUp className="w-4 h-4" />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
+      {/* Fixed Bottom Composer */}
+      <div className="shrink-0 px-3 sm:px-6 pb-4 pt-2 bg-[#FFFFFF] dark:bg-[#121215]">
+        <div className="max-w-3xl mx-auto w-full">{renderComposer(false)}</div>
       </div>
     </div>
   );

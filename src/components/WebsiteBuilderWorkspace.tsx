@@ -363,6 +363,22 @@ document.addEventListener('click', function(e) {
     if (files.length === 0) return;
     const zip = new JSZip();
     files.forEach((f) => zip.file(f.path, f.content));
+    if (!files.some((f) => f.path.toLowerCase() === 'firebase.json')) {
+      zip.file(
+        'firebase.json',
+        JSON.stringify(
+          {
+            hosting: {
+              public: '.',
+              ignore: ['firebase.json', '**/.*', '**/node_modules/**'],
+              cleanUrls: true,
+            },
+          },
+          null,
+          2,
+        ),
+      );
+    }
     const blob = await zip.generateAsync({ type: 'blob' });
     const slug = slugifyDomainInput(siteSlug || siteTitle || 'luna-website');
     triggerBlobDownload(blob, `${slug || 'luna-website'}.zip`);
@@ -412,11 +428,11 @@ document.addEventListener('click', function(e) {
         {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="font-display text-2xl font-semibold text-[#17151F] dark:text-[#F7F6FA]">
-              Website Builder & Free Hosting
+            <h1 className="font-display text-xl sm:text-2xl font-semibold text-[#14131A] dark:text-[#F2F2F6]">
+              Website Builder & Hosting
             </h1>
-            <p className="text-sm text-[#777386] dark:text-[#92909F]">
-              Generate complete multi-page websites, publish instantly for free, and connect a .com domain or free subdomain.
+            <p className="text-sm text-[#666474] dark:text-[#9492A2]">
+              Generate complete multi-page websites, publish instantly, and connect a .web.app or custom domain.
             </p>
           </div>
           {files.length > 0 && (
@@ -424,7 +440,7 @@ document.addEventListener('click', function(e) {
               <button
                 type="button"
                 onClick={handleDownloadZip}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] text-xs font-medium hover:border-[#8057DC]"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:border-[#7C52DC] dark:hover:border-[#9670F5] transition-colors duration-150"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Download .ZIP</span>
@@ -433,7 +449,7 @@ document.addEventListener('click', function(e) {
                 type="button"
                 onClick={handlePublishLive}
                 disabled={publishing}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#8057DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7C52DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50 transition-opacity duration-150"
               >
                 {publishing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
                 <span>{publishing ? 'Publishing...' : liveUrl ? 'Update Live Site' : 'Publish Live Free'}</span>
@@ -443,10 +459,10 @@ document.addEventListener('click', function(e) {
         </div>
 
         {/* Website Generator Controls */}
-        <div className="rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-5 space-y-4">
+        <div className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-5 space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs font-medium text-[#777386] dark:text-[#92909F] mb-1">
+              <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1">
                 Brand / Site Name
               </label>
               <input
@@ -454,18 +470,18 @@ document.addEventListener('click', function(e) {
                 value={brandName}
                 onChange={(e) => setBrandName(e.target.value)}
                 placeholder="e.g. Aurora Roasters"
-                className="w-full px-3 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-sm focus:outline-none focus:border-[#8057DC]"
+                className="w-full px-3 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-sm text-[#14131A] dark:text-[#F2F2F6] focus:outline-none focus:border-[#7C52DC] dark:focus:border-[#9670F5]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#777386] dark:text-[#92909F] mb-1">
+              <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1">
                 Website Category
               </label>
               <select
                 value={siteType}
                 onChange={(e) => setSiteType(e.target.value)}
-                className="w-full px-3 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-sm focus:outline-none focus:border-[#8057DC]"
+                className="w-full px-3 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-sm text-[#14131A] dark:text-[#F2F2F6] focus:outline-none focus:border-[#7C52DC] dark:focus:border-[#9670F5]"
               >
                 <option value="Business & SaaS">Business & SaaS</option>
                 <option value="E-Commerce Store">E-Commerce Store</option>
@@ -476,39 +492,39 @@ document.addEventListener('click', function(e) {
             </div>
 
             <div>
-              <label className="block text-xs font-medium text-[#777386] dark:text-[#92909F] mb-1">
-                Target .com Domain (Optional)
+              <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1">
+                Target Domain (.web.app or .com)
               </label>
               <div className="flex gap-1.5">
                 <input
                   type="text"
                   value={desiredDomain}
                   onChange={(e) => setDesiredDomain(e.target.value)}
-                  placeholder="mybrand.com"
-                  className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-sm focus:outline-none focus:border-[#8057DC]"
+                  placeholder="mysite.web.app or mybrand.com"
+                  className="flex-1 min-w-0 px-3 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-sm text-[#14131A] dark:text-[#F2F2F6] focus:outline-none focus:border-[#7C52DC] dark:focus:border-[#9670F5]"
                 />
                 <button
                   type="button"
                   onClick={() => handleCheckDomain()}
                   disabled={checkingDomain || !desiredDomain.trim()}
-                  className="px-3 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-xs font-medium hover:border-[#8057DC] disabled:opacity-50 whitespace-nowrap"
+                  className="px-3 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:border-[#7C52DC] disabled:opacity-50 whitespace-nowrap transition-colors duration-150"
                 >
-                  {checkingDomain ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Check .com'}
+                  {checkingDomain ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Check Domain'}
                 </button>
               </div>
             </div>
           </div>
 
           {domainCheck && (
-            <div className="flex items-start gap-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] px-3.5 py-2.5 text-xs">
-              <Search className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#8057DC] dark:text-[#B8A0FF]" />
+            <div className="flex items-start gap-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] px-3.5 py-2.5 text-xs">
+              <Search className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#7C52DC] dark:text-[#B69BFF]" />
               <div className="space-y-0.5">
-                <span className="font-medium text-[#17151F] dark:text-[#F7F6FA]">
+                <span className="font-medium text-[#14131A] dark:text-[#F2F2F6]">
                   {domainCheck.statusMessage}
                 </span>
-                <div className="text-[#777386] dark:text-[#92909F]">
+                <div className="text-[#666474] dark:text-[#9492A2]">
                   Instant LUNA Hosting Path:{' '}
-                  <span className="font-mono text-[#8057DC] dark:text-[#B8A0FF]">
+                  <span className="font-mono text-[#7C52DC] dark:text-[#B69BFF]">
                     /sites/{domainCheck.slug}/
                   </span>
                 </div>
@@ -521,7 +537,7 @@ document.addEventListener('click', function(e) {
             onChange={(e) => setPrompt(e.target.value)}
             rows={3}
             placeholder="Describe your full website: pages, sections, visual style, features (e.g. hero showcase, pricing calculator, gallery, booking form)..."
-            className="w-full p-3 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-sm focus:outline-none focus:border-[#8057DC]"
+            className="w-full p-3 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-sm text-[#14131A] dark:text-[#F2F2F6] placeholder:text-[#666474] dark:placeholder:text-[#9492A2] focus:outline-none focus:border-[#7C52DC] dark:focus:border-[#9670F5]"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -531,7 +547,7 @@ document.addEventListener('click', function(e) {
                   key={preset}
                   type="button"
                   onClick={() => setPrompt(preset)}
-                  className="px-2.5 py-1 rounded-lg border border-[#E4E1EE] dark:border-[#292936] text-xs text-[#777386] dark:text-[#92909F] hover:text-[#17151F] dark:hover:text-[#F7F6FA] text-start"
+                  className="px-2.5 py-1 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] text-xs text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6] hover:border-[#7C52DC]/50 text-start transition-colors duration-150"
                 >
                   {preset.slice(0, 48)}...
                 </button>
@@ -539,12 +555,12 @@ document.addEventListener('click', function(e) {
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
-              <label className="inline-flex items-center gap-1.5 text-xs text-[#777386] dark:text-[#92909F] cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#666474] dark:text-[#9492A2] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={useWebSearch}
                   onChange={(e) => setUseWebSearch(e.target.checked)}
-                  className="accent-[#8057DC]"
+                  className="accent-[#7C52DC]"
                 />
                 <span>Web facts & real photos</span>
               </label>
@@ -553,10 +569,10 @@ document.addEventListener('click', function(e) {
                 type="button"
                 onClick={handleGenerateWebsite}
                 disabled={generating || !prompt.trim()}
-                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#8057DC] dark:bg-[#9670F5] text-white text-sm font-medium hover:opacity-90 disabled:opacity-50"
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#7C52DC] dark:bg-[#9670F5] text-white text-sm font-medium hover:opacity-90 disabled:opacity-50 transition-opacity duration-150"
               >
                 {generating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-                <span>{generating ? 'Building Full Website...' : 'Build Full Website'}</span>
+                <span>{generating ? 'Building Website...' : 'Build Website'}</span>
               </button>
             </div>
           </div>
@@ -568,23 +584,52 @@ document.addEventListener('click', function(e) {
           )}
 
           {statusNote && !error && (
-            <div className="text-xs text-[#8057DC] dark:text-[#B8A0FF] bg-[#8057DC]/10 border border-[#8057DC]/25 rounded-xl p-3">
+            <div className="text-xs text-[#7C52DC] dark:text-[#B69BFF] bg-[#7C52DC]/10 border border-[#7C52DC]/25 rounded-xl p-3">
               {statusNote}
             </div>
           )}
         </div>
 
+        {/* Skeleton Browser Frame while Generating */}
+        {generating && (
+          <div className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] overflow-hidden">
+            <div className="px-4 py-3 border-b border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#121215] flex items-center gap-2">
+              <div className="h-6 w-28 luna-skeleton" />
+              <div className="h-6 w-28 luna-skeleton" />
+              <div className="h-6 w-36 luna-skeleton" />
+            </div>
+            <div className="p-6 space-y-4">
+              <div className="h-8 w-2/3 luna-skeleton" />
+              <div className="h-4 w-1/2 luna-skeleton" />
+              <div className="h-64 w-full luna-skeleton rounded-xl" />
+            </div>
+          </div>
+        )}
+
+        {/* Clear Empty State */}
+        {!generating && files.length === 0 && publishedSites.length === 0 && (
+          <div className="rounded-2xl border border-dashed border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9]/40 dark:bg-[#18181D]/40 px-6 py-10 text-center space-y-1.5">
+            <Globe className="w-6 h-6 mx-auto text-[#7C52DC] dark:text-[#9670F5] opacity-80" />
+            <div className="text-sm font-medium text-[#14131A] dark:text-[#F2F2F6]">
+              No website generated yet
+            </div>
+            <p className="text-xs text-[#666474] dark:text-[#9492A2] max-w-md mx-auto">
+              Describe your site above to build multi-page HTML/CSS/JS files with live mobile/desktop preview and one-click hosting.
+            </p>
+          </div>
+        )}
+
         {/* Workspace Viewer & Domain Manager */}
-        {files.length > 0 && (
-          <div className="rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] overflow-hidden">
+        {files.length > 0 && !generating && (
+          <div className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] overflow-hidden">
             {/* Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#09090D]">
+            <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 border-b border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#121215]">
               <div className="flex items-center gap-1">
                 {(
                   [
                     { id: 'preview', label: 'Live Preview', icon: Eye },
                     { id: 'code', label: `Code & Files (${files.length})`, icon: Code2 },
-                    { id: 'domain', label: 'Free Hosting & .com Domain', icon: Globe },
+                    { id: 'domain', label: 'Free .web.app & Domain Hosting', icon: Globe },
                   ] as const
                 ).map((tab) => {
                   const Icon = tab.icon;
@@ -593,10 +638,10 @@ document.addEventListener('click', function(e) {
                       key={tab.id}
                       type="button"
                       onClick={() => setActiveTab(tab.id)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] text-xs font-medium transition-colors duration-150 ${
                         activeTab === tab.id
-                          ? 'bg-white dark:bg-[#191922] text-[#17151F] dark:text-[#F7F6FA] border border-[#E4E1EE] dark:border-[#292936]'
-                          : 'text-[#777386] dark:text-[#92909F]'
+                          ? 'bg-white dark:bg-[#202027] text-[#14131A] dark:text-[#F2F2F6] border border-[#E6E5EE] dark:border-[#2A2A34]'
+                          : 'text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
                       }`}
                     >
                       <Icon className="w-3.5 h-3.5" />
@@ -608,16 +653,16 @@ document.addEventListener('click', function(e) {
 
               {activeTab === 'preview' && (
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex items-center gap-1 bg-white dark:bg-[#111116] border border-[#E4E1EE] dark:border-[#292936] rounded-lg p-0.5">
+                  <div className="flex items-center gap-1 bg-white dark:bg-[#18181D] border border-[#E6E5EE] dark:border-[#2A2A34] rounded-[10px] p-0.5">
                     {htmlPages.map((pg) => (
                       <button
                         key={pg.path}
                         type="button"
                         onClick={() => setPreviewPage(pg.path)}
-                        className={`px-2 py-1 rounded-md text-[11px] font-mono ${
+                        className={`px-2 py-1 rounded-lg text-[11px] font-mono ${
                           previewPage === pg.path
-                            ? 'bg-[#8057DC] text-white'
-                            : 'text-[#777386] dark:text-[#92909F] hover:text-[#17151F] dark:hover:text-[#F7F6FA]'
+                            ? 'bg-[#7C52DC] dark:bg-[#9670F5] text-white'
+                            : 'text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
                         }`}
                       >
                         {pg.path}
@@ -625,7 +670,7 @@ document.addEventListener('click', function(e) {
                     ))}
                   </div>
 
-                  <div className="flex items-center gap-1 bg-white dark:bg-[#111116] border border-[#E4E1EE] dark:border-[#292936] rounded-lg p-0.5">
+                  <div className="flex items-center gap-1 bg-white dark:bg-[#18181D] border border-[#E6E5EE] dark:border-[#2A2A34] rounded-[10px] p-0.5">
                     {(
                       [
                         { id: 'desktop', icon: Monitor },
@@ -640,10 +685,10 @@ document.addEventListener('click', function(e) {
                           type="button"
                           onClick={() => setViewport(vp.id)}
                           aria-label={vp.id}
-                          className={`p-1.5 rounded-md ${
+                          className={`p-1.5 rounded-lg ${
                             viewport === vp.id
-                              ? 'bg-[#F1EFF6] dark:bg-[#191922] text-[#8057DC] dark:text-[#B8A0FF]'
-                              : 'text-[#777386]'
+                              ? 'bg-[#F1F0F6] dark:bg-[#202027] text-[#7C52DC] dark:text-[#B69BFF]'
+                              : 'text-[#666474] dark:text-[#9492A2]'
                           }`}
                         >
                           <VIcon className="w-3.5 h-3.5" />
@@ -657,12 +702,12 @@ document.addEventListener('click', function(e) {
 
             {/* Preview Tab */}
             {activeTab === 'preview' && (
-              <div className="p-4 bg-[#F1EFF6]/60 dark:bg-[#09090D] flex justify-center">
+              <div className="p-4 bg-[#F1F0F6]/60 dark:bg-[#121215] flex justify-center">
                 <iframe
                   title="LUNA Website Preview"
                   sandbox="allow-scripts allow-forms"
                   srcDoc={previewHtml}
-                  className={`h-[540px] rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-white transition-all ${
+                  className={`h-[540px] rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white transition-all duration-150 ${
                     viewport === 'mobile'
                       ? 'w-[390px]'
                       : viewport === 'tablet'
@@ -676,16 +721,16 @@ document.addEventListener('click', function(e) {
             {/* Code & Files Tab */}
             {activeTab === 'code' && (
               <div className="grid grid-cols-1 md:grid-cols-12 min-h-[480px]">
-                <div className="md:col-span-3 border-b md:border-b-0 md:border-e border-[#E4E1EE] dark:border-[#292936] p-3 space-y-1 bg-[#FAF9FC] dark:bg-[#09090D]">
+                <div className="md:col-span-3 border-b md:border-b-0 md:border-e border-[#E6E5EE] dark:border-[#2A2A34] p-3 space-y-1 bg-[#F7F7F9] dark:bg-[#121215]">
                   {files.map((f) => (
                     <button
                       key={f.path}
                       type="button"
                       onClick={() => setActiveFilePath(f.path)}
-                      className={`w-full text-start px-3 py-1.5 rounded-lg text-xs font-mono truncate ${
+                      className={`w-full text-start px-3 py-1.5 rounded-[10px] text-xs font-mono truncate ${
                         activeFile?.path === f.path
-                          ? 'bg-white dark:bg-[#191922] text-[#8057DC] dark:text-[#B8A0FF] border border-[#E4E1EE] dark:border-[#292936]'
-                          : 'text-[#777386] dark:text-[#92909F] hover:text-[#17151F] dark:hover:text-[#F7F6FA]'
+                          ? 'bg-white dark:bg-[#202027] text-[#7C52DC] dark:text-[#B69BFF] border border-[#E6E5EE] dark:border-[#2A2A34]'
+                          : 'text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
                       }`}
                     >
                       {f.path}
@@ -693,7 +738,7 @@ document.addEventListener('click', function(e) {
                   ))}
                 </div>
                 <div className="md:col-span-9 flex flex-col">
-                  <div className="px-4 py-2 border-b border-[#E4E1EE] dark:border-[#292936] text-xs font-mono text-[#777386]">
+                  <div className="px-4 py-2 border-b border-[#E6E5EE] dark:border-[#2A2A34] text-xs font-mono text-[#666474] dark:text-[#9492A2]">
                     {activeFile?.path}
                   </div>
                   <textarea
@@ -705,7 +750,7 @@ document.addEventListener('click', function(e) {
                       );
                     }}
                     spellCheck={false}
-                    className="flex-1 min-h-[440px] w-full p-4 bg-transparent font-mono text-xs leading-relaxed focus:outline-none resize-none"
+                    className="flex-1 min-h-[440px] w-full p-4 bg-transparent font-mono text-xs leading-relaxed text-[#14131A] dark:text-[#F2F2F6] focus:outline-none resize-none"
                   />
                 </div>
               </div>
@@ -715,21 +760,21 @@ document.addEventListener('click', function(e) {
             {activeTab === 'domain' && (
               <div className="p-5 space-y-5">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="rounded-xl border border-[#E4E1EE] dark:border-[#292936] p-4 space-y-3">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-[#8057DC] dark:text-[#B8A0FF]">
+                  <div className="rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] p-4 space-y-3">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-[#7C52DC] dark:text-[#B69BFF]">
                       1. Free Instant LUNA Cloud Hosting
                     </div>
                     <div>
-                      <label className="block text-xs text-[#777386] dark:text-[#92909F] mb-1">
+                      <label className="block text-xs text-[#666474] dark:text-[#9492A2] mb-1">
                         Live URL Slug
                       </label>
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-mono text-[#777386] truncate">/sites/</span>
+                        <span className="text-xs font-mono text-[#666474] truncate">/sites/</span>
                         <input
                           type="text"
                           value={siteSlug}
                           onChange={(e) => setSiteSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'))}
-                          className="flex-1 px-3 py-1.5 rounded-lg border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] font-mono text-xs"
+                          className="flex-1 px-3 py-1.5 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] font-mono text-xs text-[#14131A] dark:text-[#F2F2F6]"
                         />
                       </div>
                     </div>
@@ -739,7 +784,7 @@ document.addEventListener('click', function(e) {
                         <div className="text-xs font-semibold text-emerald-600 dark:text-emerald-400">
                           Live Now
                         </div>
-                        <div className="text-xs font-mono break-all text-[#17151F] dark:text-[#F7F6FA]">
+                        <div className="text-xs font-mono break-all text-[#14131A] dark:text-[#F2F2F6]">
                           {liveUrl}
                         </div>
                         <div className="flex flex-wrap gap-2 pt-1">
@@ -747,7 +792,7 @@ document.addEventListener('click', function(e) {
                             href={liveUrl}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#8057DC] text-white text-xs font-medium"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[#7C52DC] dark:bg-[#9670F5] text-white text-xs font-medium"
                           >
                             <ExternalLink className="w-3.5 h-3.5" />
                             <span>Open Live Site</span>
@@ -755,7 +800,7 @@ document.addEventListener('click', function(e) {
                           <button
                             type="button"
                             onClick={handleCopyUrl}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E4E1EE] dark:border-[#292936] text-xs font-medium"
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6]"
                           >
                             {copiedUrl ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
                             <span>{copiedUrl ? 'Copied' : 'Copy URL'}</span>
@@ -764,7 +809,7 @@ document.addEventListener('click', function(e) {
                       </div>
                     ) : (
                       <div className="space-y-2">
-                        <p className="text-xs text-[#777386] dark:text-[#92909F]">
+                        <p className="text-xs text-[#666474] dark:text-[#9492A2]">
                           Publish to activate your free live multi-page link at{' '}
                           <span className="font-mono">/sites/{siteSlug || 'your-site'}/</span>.
                         </p>
@@ -772,7 +817,7 @@ document.addEventListener('click', function(e) {
                           type="button"
                           onClick={handlePublishLive}
                           disabled={publishing}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#8057DC] text-white text-xs font-semibold"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#7C52DC] dark:bg-[#9670F5] text-white text-xs font-semibold"
                         >
                           {publishing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Rocket className="w-3.5 h-3.5" />}
                           <span>Publish Live Free</span>
@@ -781,24 +826,29 @@ document.addEventListener('click', function(e) {
                     )}
                   </div>
 
-                  <div className="rounded-xl border border-[#E4E1EE] dark:border-[#292936] p-4 space-y-3">
-                    <div className="text-xs font-semibold uppercase tracking-wider text-[#8057DC] dark:text-[#B8A0FF]">
-                      2. Custom .com Domain & Free Hosting Guide
+                  <div className="rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] p-4 space-y-3">
+                    <div className="text-xs font-semibold uppercase tracking-wider text-[#7C52DC] dark:text-[#B69BFF]">
+                      2. Free Firebase (.web.app) & Custom Domain Guide
                     </div>
-                    <div className="flex items-start gap-2 text-xs text-[#777386] dark:text-[#92909F]">
-                      <Info className="w-4 h-4 shrink-0 mt-0.5 text-[#8057DC]" />
+                    <div className="flex items-start gap-2 text-xs text-[#666474] dark:text-[#9492A2]">
+                      <Info className="w-4 h-4 shrink-0 mt-0.5 text-[#7C52DC] dark:text-[#9670F5]" />
                       <span>
-                        Top-level <strong>.com</strong> domains are issued by ICANN registrars (~$10–$12/yr, or included free with student packs like GitHub Education). Static hosting and subdomains (LUNA <code className="font-mono">/sites/</code>, Cloudflare Pages <code className="font-mono">*.pages.dev</code>, GitHub Pages <code className="font-mono">*.github.io</code>, Netlify <code className="font-mono">*.netlify.app</code>) are 100% free.
+                        Get a free HTTPS domain ending in <code className="font-mono">.web.app</code> with <strong>Firebase Hosting</strong> (plus <code className="font-mono">*.pages.dev</code> or <code className="font-mono">*.github.io</code>), or connect a custom <code className="font-mono">.com</code> domain.
                       </span>
                     </div>
 
-                    <div className="rounded-lg bg-[#FAF9FC] dark:bg-[#191922] border border-[#E4E1EE] dark:border-[#292936] p-3 text-xs space-y-1.5">
-                      <div className="font-semibold">Connect {desiredDomain || 'yourbrand.com'}:</div>
-                      <div>1. Download your <strong>.ZIP</strong> bundle (already includes a <code className="font-mono">CNAME</code> file).</div>
-                      <div>2. Deploy free on Cloudflare Pages, Netlify Drop, or GitHub Pages — or publish on LUNA above.</div>
+                    <div className="rounded-[10px] bg-[#F7F7F9] dark:bg-[#202027] border border-[#E6E5EE] dark:border-[#2A2A34] p-3 text-xs space-y-1.5 text-[#14131A] dark:text-[#F2F2F6]">
+                      <div className="font-semibold">Deploy to yourname.web.app (Free via Firebase):</div>
+                      <div>1. Download your <strong>.ZIP</strong> bundle (includes <code className="font-mono">firebase.json</code> &amp; <code className="font-mono">CNAME</code>) and unzip it.</div>
                       <div>
-                        3. At your domain registrar DNS, add a <code className="font-mono">CNAME</code> record pointing{' '}
-                        <code className="font-mono">{desiredDomain || 'www.yourbrand.com'}</code> to your host.
+                        2. Create a free Firebase project (or add a Hosting site ID like{' '}
+                        <code className="font-mono">{siteSlug || 'my-luna-site'}</code> in Firebase Console &rarr; Hosting).
+                      </div>
+                      <div className="font-mono text-[11px] bg-black/5 dark:bg-white/5 rounded px-2 py-1.5 select-all">
+                        npm i -g firebase-tools &amp;&amp; firebase login &amp;&amp; firebase init hosting &amp;&amp; firebase deploy --only hosting
+                      </div>
+                      <div className="text-[11px] text-[#666474] dark:text-[#9492A2]">
+                        For a custom <code className="font-mono">.com</code> domain, add a <code className="font-mono">CNAME</code> or <code className="font-mono">A</code> record in Firebase Hosting &rarr; Add custom domain.
                       </div>
                     </div>
                   </div>
@@ -807,20 +857,20 @@ document.addEventListener('click', function(e) {
             )}
 
             {/* Bottom AI Refinement Bar */}
-            <div className="p-3 border-t border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#09090D] flex flex-col sm:flex-row gap-2">
+            <div className="p-3 border-t border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#121215] flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
                 value={refinePrompt}
                 onChange={(e) => setRefinePrompt(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleRefineWebsite()}
                 placeholder="Ask LUNA to refine this website (e.g. Add a dark-mode toggle and pricing FAQ accordion)..."
-                className="flex-1 px-3.5 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] text-xs focus:outline-none focus:border-[#8057DC]"
+                className="flex-1 px-3.5 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] text-xs text-[#14131A] dark:text-[#F2F2F6] focus:outline-none focus:border-[#7C52DC] dark:focus:border-[#9670F5]"
               />
               <button
                 type="button"
                 onClick={handleRefineWebsite}
                 disabled={refining || !refinePrompt.trim()}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#8057DC] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#7C52DC] dark:bg-[#9670F5] text-white text-xs font-semibold hover:opacity-90 disabled:opacity-50 transition-opacity duration-150"
               >
                 {refining ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
                 <span>{refining ? 'Updating Site...' : 'Update Website'}</span>
@@ -832,32 +882,34 @@ document.addEventListener('click', function(e) {
         {/* Saved Cloud Websites */}
         {publishedSites.length > 0 && (
           <div className="space-y-2.5">
-            <h3 className="text-xs font-semibold text-[#777386] dark:text-[#92909F]">
+            <h3 className="text-xs font-semibold text-[#666474] dark:text-[#9492A2]">
               Your Published Websites
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {publishedSites.map((site) => (
                 <div
                   key={site.slug}
-                  className="p-4 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] flex flex-col justify-between gap-3"
+                  className="p-4 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] flex flex-col justify-between gap-3"
                 >
                   <div>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-display text-sm font-semibold truncate">{site.title}</span>
+                      <span className="font-display text-sm font-semibold text-[#14131A] dark:text-[#F2F2F6] truncate">
+                        {site.title}
+                      </span>
                       <button
                         type="button"
                         onClick={() => handleDeleteSavedSite(site.slug)}
                         title="Delete site"
-                        className="text-[#777386] hover:text-red-500"
+                        className="text-[#666474] hover:text-red-500"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                    <div className="mt-1 text-xs font-mono text-[#8057DC] dark:text-[#B8A0FF] truncate">
+                    <div className="mt-1 text-xs font-mono text-[#7C52DC] dark:text-[#B69BFF] truncate">
                       /sites/{site.slug}/
                     </div>
                     {site.customDomain && (
-                      <div className="text-[11px] text-[#777386] dark:text-[#92909F] truncate">
+                      <div className="text-[11px] text-[#666474] dark:text-[#9492A2] truncate">
                         Domain: {site.customDomain}
                       </div>
                     )}
@@ -866,7 +918,7 @@ document.addEventListener('click', function(e) {
                     <button
                       type="button"
                       onClick={() => handleLoadSavedSite(site)}
-                      className="flex-1 py-1.5 px-3 rounded-lg border border-[#E4E1EE] dark:border-[#292936] text-xs font-medium hover:border-[#8057DC]"
+                      className="flex-1 py-1.5 px-3 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:border-[#7C52DC]"
                     >
                       Edit Site
                     </button>
@@ -874,7 +926,7 @@ document.addEventListener('click', function(e) {
                       href={`/sites/${site.slug}/`}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 py-1.5 px-3 rounded-lg bg-[#8057DC]/10 text-[#8057DC] dark:text-[#B8A0FF] text-xs font-medium"
+                      className="inline-flex items-center gap-1 py-1.5 px-3 rounded-[10px] bg-[#7C52DC]/10 text-[#7C52DC] dark:text-[#B69BFF] text-xs font-medium"
                     >
                       <ExternalLink className="w-3 h-3" />
                       <span>Visit</span>

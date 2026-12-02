@@ -1065,11 +1065,18 @@ async function checkDomainDns(rawDomain: string) {
     const dnsRegistered = hasNs || hasA || nsJson.Status === 0;
     const hasActiveWebsiteRecords = hasA;
 
-    const statusMessage = dnsRegistered
-      ? hasActiveWebsiteRecords
-        ? `${domain} already has active DNS/website records. If you own it, point a CNAME record to connect it.`
-        : `${domain} has existing DNS registration (NS records found).`
-      : `No active DNS records found for ${domain} (NXDOMAIN). Ready to claim as a free LUNA site URL now, and check with a domain registrar if you want to purchase ${domain}.`;
+    const isFirebaseDomain = domain.endsWith('.web.app') || domain.endsWith('.firebaseapp.com');
+    const firebaseSiteId = domain.replace(/\.(web\.app|firebaseapp\.com)$/, '');
+
+    const statusMessage = isFirebaseDomain
+      ? dnsRegistered
+        ? `${domain} is already taken on Firebase Hosting. Try another site ID like ${firebaseSiteId}-site.web.app.`
+        : `${domain} looks available! Create Site ID "${firebaseSiteId}" in Firebase Console → Hosting → Add another site (free .web.app domain), then deploy the .ZIP.`
+      : dnsRegistered
+        ? hasActiveWebsiteRecords
+          ? `${domain} already has active DNS/website records. If you own it, point a CNAME record to connect it.`
+          : `${domain} has existing DNS registration (NS records found).`
+        : `No active DNS records found for ${domain} (NXDOMAIN). Ready to claim as a free LUNA site URL now, and check with a domain registrar if you want to purchase ${domain}.`;
 
     return {
       domain,

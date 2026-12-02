@@ -70,15 +70,15 @@ export function FileAnalysisWorkspace({ language }: FileAnalysisWorkspaceProps) 
     <div className="h-full overflow-y-auto px-4 sm:px-6 py-6">
       <div className="max-w-5xl mx-auto space-y-6">
         <div>
-          <h1 className="font-display text-2xl font-semibold text-[#17151F] dark:text-[#F7F6FA]">
+          <h1 className="font-display text-xl sm:text-2xl font-semibold text-[#14131A] dark:text-[#F2F2F6]">
             File Analysis
           </h1>
-          <p className="text-sm text-[#777386] dark:text-[#92909F]">
+          <p className="text-sm text-[#666474] dark:text-[#9492A2]">
             Upload PDF, DOCX, PPTX, XLSX, CSV, TXT, or Images for grounded summarization, extraction, table reconstruction, and comparison.
           </p>
         </div>
 
-        <div className="rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-5 space-y-4">
+        <div className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-5 space-y-4">
           <input
             ref={inputRef}
             type="file"
@@ -88,30 +88,38 @@ export function FileAnalysisWorkspace({ language }: FileAnalysisWorkspaceProps) 
             onChange={handleFiles}
           />
 
-          <div
+          <button
+            type="button"
             onClick={() => inputRef.current?.click()}
-            className="cursor-pointer rounded-xl border border-dashed border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] p-6 text-center hover:border-[#8057DC] transition-colors"
+            className="w-full cursor-pointer rounded-xl border border-dashed border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] p-6 text-center hover:border-[#7C52DC] dark:hover:border-[#9670F5] transition-colors duration-150"
           >
-            <Upload className="w-6 h-6 mx-auto text-[#8057DC] dark:text-[#9670F5] mb-2" />
-            <div className="text-sm font-medium">Click to upload documents (up to 4 files)</div>
-            <div className="text-xs text-[#777386] dark:text-[#92909F] mt-1">
+            <Upload className="w-6 h-6 mx-auto text-[#7C52DC] dark:text-[#9670F5] mb-2" />
+            <div className="text-sm font-medium text-[#14131A] dark:text-[#F2F2F6]">
+              Click to upload documents (up to 4 files)
+            </div>
+            <div className="text-xs text-[#666474] dark:text-[#9492A2] mt-1">
               Supports PDF, DOCX, PPTX, XLSX, CSV, TXT, and Images
             </div>
-          </div>
+          </button>
 
           {files.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {files.map((f, idx) => (
                 <div
                   key={idx}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-xs"
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-xs"
                 >
-                  <span className="font-medium truncate max-w-[180px]">{f.name}</span>
-                  <span className="text-[#777386] tabular-nums">{Math.ceil(f.size / 1024)} KB</span>
+                  <span className="font-medium truncate max-w-[180px] text-[#14131A] dark:text-[#F2F2F6]">
+                    {f.name}
+                  </span>
+                  <span className="text-[#666474] dark:text-[#9492A2] tabular-nums">
+                    {Math.ceil(f.size / 1024)} KB
+                  </span>
                   <button
                     type="button"
                     onClick={() => setFiles((prev) => prev.filter((_, i) => i !== idx))}
-                    className="text-[#777386] hover:text-red-500"
+                    aria-label={`Remove ${f.name}`}
+                    className="text-[#666474] hover:text-red-500 transition-colors"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -120,7 +128,7 @@ export function FileAnalysisWorkspace({ language }: FileAnalysisWorkspaceProps) 
             </div>
           )}
 
-          <div className="flex flex-wrap gap-1.5 p-1 bg-[#F1EFF6] dark:bg-[#191922] rounded-xl w-fit">
+          <div className="flex flex-wrap gap-1.5 p-1 bg-[#F1F0F6] dark:bg-[#202027] rounded-xl w-fit">
             {(
               [
                 { id: 'summarize', label: 'Summarize' },
@@ -135,10 +143,10 @@ export function FileAnalysisWorkspace({ language }: FileAnalysisWorkspaceProps) 
                 key={opt.id}
                 type="button"
                 onClick={() => setAction(opt.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                className={`px-3 py-1.5 rounded-[10px] text-xs font-medium transition-colors duration-150 ${
                   action === opt.id
-                    ? 'bg-white dark:bg-[#111116] text-[#17151F] dark:text-[#F7F6FA] shadow-xs'
-                    : 'text-[#777386] dark:text-[#92909F]'
+                    ? 'bg-white dark:bg-[#18181D] text-[#14131A] dark:text-[#F2F2F6] shadow-xs'
+                    : 'text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
                 }`}
               >
                 {opt.label}
@@ -152,13 +160,13 @@ export function FileAnalysisWorkspace({ language }: FileAnalysisWorkspaceProps) 
               value={question}
               onChange={(e) => setQuestion(e.target.value)}
               placeholder="Optional specific question or extraction instructions..."
-              className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-sm focus:outline-none focus:border-[#8057DC]"
+              className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-sm text-[#14131A] dark:text-[#F2F2F6] placeholder:text-[#666474] dark:placeholder:text-[#9492A2] focus:outline-none focus:border-[#7C52DC] dark:focus:border-[#9670F5]"
             />
             <button
               type="button"
               onClick={handleAnalyze}
               disabled={loading || files.length === 0}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#8057DC] dark:bg-[#9670F5] text-white text-sm font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-[#7C52DC] dark:bg-[#9670F5] text-white text-sm font-medium hover:opacity-90 disabled:opacity-50 whitespace-nowrap transition-opacity duration-150"
             >
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <FileSearch className="w-4 h-4" />}
               <span>{loading ? 'Analyzing...' : 'Analyze Files'}</span>
@@ -172,28 +180,53 @@ export function FileAnalysisWorkspace({ language }: FileAnalysisWorkspaceProps) 
           )}
         </div>
 
-        {previews.length > 0 && (
+        {/* Skeleton Loader */}
+        {loading && (
+          <div className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-6 space-y-3">
+            <div className="h-5 w-44 luna-skeleton" />
+            <div className="h-3.5 w-full luna-skeleton" />
+            <div className="h-3.5 w-11/12 luna-skeleton" />
+            <div className="h-3.5 w-3/4 luna-skeleton" />
+          </div>
+        )}
+
+        {/* Empty State */}
+        {!loading && !analysis && files.length === 0 && (
+          <div className="rounded-2xl border border-dashed border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9]/40 dark:bg-[#18181D]/40 px-6 py-10 text-center space-y-1.5">
+            <FileSearch className="w-6 h-6 mx-auto text-[#7C52DC] dark:text-[#9670F5] opacity-80" />
+            <div className="text-sm font-medium text-[#14131A] dark:text-[#F2F2F6]">
+              Upload a file to begin
+            </div>
+            <p className="text-xs text-[#666474] dark:text-[#9492A2] max-w-md mx-auto">
+              Select up to 4 documents or images above, choose an analysis mode, and LUNA will extract grounded insights.
+            </p>
+          </div>
+        )}
+
+        {previews.length > 0 && !loading && (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {previews.map((p, idx) => (
               <div
                 key={idx}
-                className="p-3.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] text-xs space-y-1"
+                className="p-3.5 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] text-xs space-y-1"
               >
-                <div className="font-semibold flex items-center justify-between">
+                <div className="font-semibold flex items-center justify-between text-[#14131A] dark:text-[#F2F2F6]">
                   <span className="truncate">{p.name}</span>
-                  <span className="text-[#8057DC] dark:text-[#B8A0FF] tabular-nums">
+                  <span className="text-[#7C52DC] dark:text-[#B69BFF] tabular-nums">
                     {p.format} · {p.charCount.toLocaleString()} chars
                   </span>
                 </div>
-                <p className="text-[#777386] dark:text-[#92909F] line-clamp-3">{p.snippet}</p>
+                <p className="text-[#666474] dark:text-[#9492A2] line-clamp-3">{p.snippet}</p>
               </div>
             ))}
           </div>
         )}
 
-        {analysis && (
-          <div className="rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-6">
-            <h2 className="font-display text-base font-semibold mb-3">Document Analysis</h2>
+        {analysis && !loading && (
+          <div className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-6">
+            <h2 className="font-display text-base font-semibold text-[#14131A] dark:text-[#F2F2F6] mb-3">
+              Document Analysis
+            </h2>
             <MarkdownRenderer content={analysis} />
           </div>
         )}

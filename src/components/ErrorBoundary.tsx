@@ -34,14 +34,14 @@ export class ErrorBoundary extends Component<Props, State> {
       }
 
       return (
-        <div className="min-h-screen flex items-center justify-center bg-[#FAF9FC] dark:bg-[#09090D] p-6 text-[#17151F] dark:text-[#F7F6FA]">
-          <div className="max-w-md w-full rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-6 space-y-4">
-            <LunaLogo size={32} />
+        <div className="min-h-screen flex items-center justify-center bg-[#F7F7F9] dark:bg-[#121215] p-6 text-[#14131A] dark:text-[#F2F2F6]">
+          <div className="max-w-md w-full rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-6 space-y-4 shadow-sm">
+            <LunaLogo size={28} />
             <h2 className="font-display text-lg font-semibold">Workspace Recovery</h2>
-            <p className="text-sm text-[#777386] dark:text-[#92909F] break-words">{readableMessage}</p>
+            <p className="text-sm text-[#666474] dark:text-[#9492A2] break-words">{readableMessage}</p>
             <button
               onClick={() => window.location.reload()}
-              className="w-full py-2.5 px-4 rounded-xl bg-[#8057DC] dark:bg-[#9670F5] text-white text-sm font-medium hover:opacity-90 transition-opacity"
+              className="w-full py-2.5 px-4 rounded-xl bg-[#7C52DC] dark:bg-[#9670F5] text-white text-sm font-medium hover:opacity-90 transition-opacity duration-150"
             >
               Reload LUNA AI
             </button>

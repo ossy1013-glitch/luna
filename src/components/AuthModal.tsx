@@ -68,23 +68,23 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
-      <div className="w-full max-w-md rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-6 shadow-2xl relative">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">
+      <div className="w-full max-w-md rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-6 shadow-2xl relative">
         <button
           type="button"
           onClick={onClose}
           aria-label="Close"
-          className="absolute top-4 end-4 p-2 rounded-lg text-[#777386] dark:text-[#92909F] hover:bg-[#F1EFF6] dark:hover:bg-[#191922] transition-colors"
+          className="absolute top-4 end-4 p-2 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:bg-[#F1F0F6] dark:hover:bg-[#202027] transition-colors duration-150"
         >
           <X className="w-4 h-4" />
         </button>
 
         <div className="mb-6">
-          <LunaLogo size={32} />
-          <h2 className="mt-4 font-display text-xl font-semibold text-[#17151F] dark:text-[#F7F6FA]">
+          <LunaLogo size={28} />
+          <h2 className="mt-4 font-display text-xl font-semibold text-[#14131A] dark:text-[#F2F2F6]">
             {mode === 'login' ? 'Sign in to LUNA AI' : mode === 'register' ? 'Create your account' : 'Recover password'}
           </h2>
-          <p className="mt-1 text-sm text-[#777386] dark:text-[#92909F]">
+          <p className="mt-1 text-sm text-[#666474] dark:text-[#9492A2]">
             Sync conversations, code projects, documents, and decks across devices.
           </p>
         </div>
@@ -92,49 +92,49 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
         <GoogleSignInButton onClick={handleGoogle} disabled={loading} fullWidth />
 
         <div className="my-5 flex items-center gap-3">
-          <div className="h-px flex-1 bg-[#E4E1EE] dark:bg-[#292936]" />
-          <span className="text-xs text-[#777386] dark:text-[#92909F]">or with email</span>
-          <div className="h-px flex-1 bg-[#E4E1EE] dark:bg-[#292936]" />
+          <div className="h-px flex-1 bg-[#E6E5EE] dark:bg-[#2A2A34]" />
+          <span className="text-xs text-[#666474] dark:text-[#9492A2]">or with email</span>
+          <div className="h-px flex-1 bg-[#E6E5EE] dark:bg-[#2A2A34]" />
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-3.5">
           {mode === 'register' && (
             <div>
-              <label className="block text-xs font-medium text-[#777386] dark:text-[#92909F] mb-1.5">Full Name</label>
+              <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1.5">Full Name</label>
               <div className="relative">
-                <UserIcon className="w-4 h-4 absolute start-3 top-3 text-[#777386] dark:text-[#92909F]" />
+                <UserIcon className="w-4 h-4 absolute start-3 top-3 text-[#666474] dark:text-[#9492A2]" />
                 <input
                   type="text"
                   required
                   value={displayName}
                   onChange={(e) => setDisplayName(e.target.value)}
                   placeholder="Alex Mercer"
-                  className="w-full ps-9 pe-3 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-sm text-[#17151F] dark:text-[#F7F6FA] focus:outline-none focus:border-[#8057DC] dark:focus:border-[#9670F5]"
+                  className="w-full ps-9 pe-3 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-sm text-[#14131A] dark:text-[#F2F2F6] focus:outline-none focus:border-[#7C52DC] dark:focus:border-[#9670F5]"
                 />
               </div>
             </div>
           )}
 
           <div>
-            <label className="block text-xs font-medium text-[#777386] dark:text-[#92909F] mb-1.5">Email Address</label>
+            <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1.5">Email Address</label>
             <div className="relative">
-              <Mail className="w-4 h-4 absolute start-3 top-3 text-[#777386] dark:text-[#92909F]" />
+              <Mail className="w-4 h-4 absolute start-3 top-3 text-[#666474] dark:text-[#9492A2]" />
               <input
                 type="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@company.com"
-                className="w-full ps-9 pe-3 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-sm text-[#17151F] dark:text-[#F7F6FA] focus:outline-none focus:border-[#8057DC] dark:focus:border-[#9670F5]"
+                className="w-full ps-9 pe-3 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-sm text-[#14131A] dark:text-[#F2F2F6] focus:outline-none focus:border-[#7C52DC] dark:focus:border-[#9670F5]"
               />
             </div>
           </div>
 
           {mode !== 'reset' && (
             <div>
-              <label className="block text-xs font-medium text-[#777386] dark:text-[#92909F] mb-1.5">Password</label>
+              <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1.5">Password</label>
               <div className="relative">
-                <Lock className="w-4 h-4 absolute start-3 top-3 text-[#777386] dark:text-[#92909F]" />
+                <Lock className="w-4 h-4 absolute start-3 top-3 text-[#666474] dark:text-[#9492A2]" />
                 <input
                   type="password"
                   required
@@ -142,7 +142,7 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full ps-9 pe-3 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-sm text-[#17151F] dark:text-[#F7F6FA] focus:outline-none focus:border-[#8057DC] dark:focus:border-[#9670F5]"
+                  className="w-full ps-9 pe-3 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#202027] text-sm text-[#14131A] dark:text-[#F2F2F6] focus:outline-none focus:border-[#7C52DC] dark:focus:border-[#9670F5]"
                 />
               </div>
             </div>
@@ -161,7 +161,7 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
           <button
             type="submit"
             disabled={loading}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#8057DC] dark:bg-[#9670F5] text-white text-sm font-medium hover:opacity-90 transition-opacity disabled:opacity-50"
+            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-[#7C52DC] dark:bg-[#9670F5] text-white text-sm font-medium hover:opacity-90 transition-opacity duration-150 disabled:opacity-50"
           >
             <span>
               {loading
@@ -176,18 +176,18 @@ export function AuthModal({ open, onClose }: AuthModalProps) {
           </button>
         </form>
 
-        <div className="mt-4 flex items-center justify-between text-xs text-[#777386] dark:text-[#92909F]">
+        <div className="mt-4 flex items-center justify-between text-xs text-[#666474] dark:text-[#9492A2]">
           {mode === 'login' ? (
             <>
-              <button type="button" onClick={() => setMode('register')} className="hover:text-[#8057DC] dark:hover:text-[#B8A0FF]">
+              <button type="button" onClick={() => setMode('register')} className="hover:text-[#7C52DC] dark:hover:text-[#B69BFF]">
                 Create an account
               </button>
-              <button type="button" onClick={() => setMode('reset')} className="hover:text-[#8057DC] dark:hover:text-[#B8A0FF]">
+              <button type="button" onClick={() => setMode('reset')} className="hover:text-[#7C52DC] dark:hover:text-[#B69BFF]">
                 Forgot password?
               </button>
             </>
           ) : (
-            <button type="button" onClick={() => setMode('login')} className="hover:text-[#8057DC] dark:hover:text-[#B8A0FF]">
+            <button type="button" onClick={() => setMode('login')} className="hover:text-[#7C52DC] dark:hover:text-[#B69BFF]">
               Back to sign in
             </button>
           )}

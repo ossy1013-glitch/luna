@@ -4,22 +4,22 @@ interface LunaLogoProps {
   className?: string;
 }
 
-export function LunaLogo({ size = 32, showWordmark = true, className = '' }: LunaLogoProps) {
+export function LunaLogo({ size = 28, showWordmark = true, className = '' }: LunaLogoProps) {
   return (
     <div className={`inline-flex items-center gap-2.5 select-none ${className}`}>
       <div
         style={{ width: size, height: size }}
-        className="relative shrink-0 overflow-hidden rounded-lg bg-[#08121E] ring-1 ring-[#38BDF8]/25 shadow-xs"
+        className="relative shrink-0 overflow-hidden rounded-[10px] bg-[#121215] ring-1 ring-[#14131A]/10 dark:ring-white/10 shadow-xs"
       >
         <img
           src="/assets/aistudio/image_a7b9ab2_ec3b84c0.jpg"
-          alt="LUNA Logo"
+          alt="LUNA AI"
           className="w-full h-full object-cover object-center"
           style={{ transform: 'scale(1.95) translateY(9.5%)' }}
         />
       </div>
       {showWordmark && (
-        <span className="font-display text-base font-bold tracking-tight text-[#17151F] dark:text-[#F7F6FA] whitespace-nowrap">
+        <span className="font-display text-[15px] font-semibold tracking-tight text-[#14131A] dark:text-[#F2F2F6] whitespace-nowrap">
           LUNA AI
         </span>
       )}

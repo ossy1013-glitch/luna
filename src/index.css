@@ -3,33 +3,49 @@
 
 @layer base {
   :root {
-    --luna-bg: #FAF9FC;
+    --luna-bg: #FFFFFF;
+    --luna-sidebar: #F7F7F9;
     --luna-surface: #FFFFFF;
-    --luna-elevated: #F1EFF6;
-    --luna-border: #E4E1EE;
-    --luna-text: #17151F;
-    --luna-muted: #777386;
-    --luna-accent: #8057DC;
-    --luna-accent-soft: #B8A0FF;
+    --luna-elevated: #F1F0F6;
+    --luna-border: #E6E5EE;
+    --luna-text: #14131A;
+    --luna-muted: #666474;
+    --luna-accent: #7C52DC;
+    --luna-accent-hover: #6B42CB;
+    --luna-accent-soft: #EDE7FA;
     --font-display: 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
     --font-sans: 'DM Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   }
 
   .dark {
-    --luna-bg: #09090D;
-    --luna-surface: #111116;
-    --luna-elevated: #191922;
-    --luna-border: #292936;
-    --luna-text: #F7F6FA;
-    --luna-muted: #92909F;
+    --luna-bg: #121215;
+    --luna-sidebar: #0C0C0F;
+    --luna-surface: #18181D;
+    --luna-elevated: #202027;
+    --luna-border: #2A2A34;
+    --luna-text: #F2F2F6;
+    --luna-muted: #9492A2;
     --luna-accent: #9670F5;
-    --luna-accent-soft: #B8A0FF;
+    --luna-accent-hover: #A483F8;
+    --luna-accent-soft: #261E3D;
   }
 
   html {
     font-family: var(--font-sans);
     scroll-behavior: smooth;
+    color-scheme: light;
+  }
+
+  html.dark {
+    color-scheme: dark;
+  }
+
+  body {
+    background-color: var(--luna-bg);
+    color: var(--luna-text);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -42,6 +58,15 @@
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: 2px solid var(--luna-accent);
+    outline-offset: 2px;
   }
 }
 
@@ -61,13 +86,47 @@
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(150, 112, 245, 0.5);
+  background: rgba(124, 82, 220, 0.48);
+}
+
+/* Skeleton loading & streaming animations (compositor-only opacity) */
+@keyframes lunaPulse {
+  0%, 100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
+}
+
+@keyframes lunaCaret {
+  0%, 49% {
+    opacity: 1;
+  }
+  50%, 100% {
+    opacity: 0.15;
+  }
+}
+
+.luna-skeleton {
+  animation: lunaPulse 1.5s ease-in-out infinite;
+}
+
+.luna-streaming-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-inline-start: 3px;
+  vertical-align: -0.15em;
+  border-radius: 9999px;
+  background-color: var(--luna-accent);
+  animation: lunaCaret 0.9s ease-in-out infinite;
 }
 
 /* Markdown & syntax highlighting polish */
 .luna-markdown p {
-  margin-bottom: 0.75rem;
-  line-height: 1.65;
+  margin-bottom: 0.8rem;
+  line-height: 1.68;
 }
 .luna-markdown p:last-child {
   margin-bottom: 0;
@@ -75,29 +134,39 @@
 .luna-markdown h1, .luna-markdown h2, .luna-markdown h3 {
   font-family: var(--font-display);
   font-weight: 600;
-  margin-top: 1.25rem;
-  margin-bottom: 0.5rem;
+  margin-top: 1.35rem;
+  margin-bottom: 0.55rem;
+  letter-spacing: -0.015em;
 }
-.luna-markdown h1 { font-size: 1.35rem; }
-.luna-markdown h2 { font-size: 1.15rem; }
-.luna-markdown h3 { font-size: 1.02rem; }
+.luna-markdown h1 { font-size: 1.3rem; }
+.luna-markdown h2 { font-size: 1.12rem; }
+.luna-markdown h3 { font-size: 1rem; }
 .luna-markdown ul, .luna-markdown ol {
-  margin-bottom: 0.75rem;
-  padding-inline-start: 1.4rem;
+  margin-bottom: 0.8rem;
+  padding-inline-start: 1.45rem;
 }
 .luna-markdown ul { list-style-type: disc; }
 .luna-markdown ol { list-style-type: decimal; }
-.luna-markdown li { margin-bottom: 0.25rem; line-height: 1.6; }
+.luna-markdown li { margin-bottom: 0.3rem; line-height: 1.62; }
+.luna-markdown .luna-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  margin: 0.9rem 0;
+  border: 1px solid var(--luna-border);
+  border-radius: 12px;
+}
 .luna-markdown table {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.85rem 0;
   font-size: 0.875rem;
 }
 .luna-markdown th, .luna-markdown td {
-  border: 1px solid var(--luna-border);
-  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--luna-border);
+  padding: 0.55rem 0.8rem;
   text-align: start;
+}
+.luna-markdown tr:last-child td {
+  border-bottom: none;
 }
 .luna-markdown th {
   background-color: var(--luna-elevated);
@@ -107,7 +176,7 @@
   border-inline-start: 2px solid var(--luna-accent);
   padding-inline-start: 0.9rem;
   color: var(--luna-muted);
-  margin: 0.75rem 0;
+  margin: 0.8rem 0;
 }
 .luna-markdown a {
   color: var(--luna-accent);

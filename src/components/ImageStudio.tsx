@@ -127,20 +127,20 @@ export function ImageStudio({ uid, emailVerified, artifacts }: ImageStudioProps)
   };
 
   return (
-    <div className="h-full overflow-y-auto px-4 sm:px-6 py-6">
+    <div className="h-full overflow-y-auto px-4 sm:px-6 py-6 bg-[#FFFFFF] dark:bg-[#121215]">
       <div className="max-w-5xl mx-auto space-y-6">
         <div>
-          <h1 className="font-display text-2xl font-semibold text-[#17151F] dark:text-[#F7F6FA]">
-            Image Generation Studio
+          <h1 className="font-display text-xl sm:text-2xl font-semibold tracking-tight text-[#14131A] dark:text-[#F2F2F6]">
+            Image Generation
           </h1>
-          <p className="text-sm text-[#777386] dark:text-[#92909F]">
-            Prompt enhancement, vector SVG illustration synthesis, raster image generation, and multimodal visual understanding.
+          <p className="mt-1 text-sm text-[#666474] dark:text-[#9492A2]">
+            Prompt enhancement, vector SVG artwork synthesis, raster generation, and visual analysis.
           </p>
         </div>
 
-        <div className="rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-5 space-y-4">
+        <div className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9]/70 dark:bg-[#18181D] p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1 p-1 bg-[#F1EFF6] dark:bg-[#191922] rounded-xl">
+            <div className="flex items-center gap-1 p-1 bg-[#F1F0F6] dark:bg-[#202027] border border-[#E6E5EE]/60 dark:border-[#2A2A34] rounded-xl">
               {(
                 [
                   { id: 'svg', label: 'Vector SVG Artwork' },
@@ -155,10 +155,10 @@ export function ImageStudio({ uid, emailVerified, artifacts }: ImageStudioProps)
                     setTab(m.id);
                     setError('');
                   }}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                  className={`px-3 py-1.5 rounded-[10px] text-xs font-medium transition-colors duration-150 ${
                     tab === m.id
-                      ? 'bg-white dark:bg-[#111116] text-[#17151F] dark:text-[#F7F6FA] shadow-xs'
-                      : 'text-[#777386] dark:text-[#92909F]'
+                      ? 'bg-white dark:bg-[#121215] text-[#14131A] dark:text-[#F2F2F6] shadow-2xs'
+                      : 'text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
                   }`}
                 >
                   {m.label}
@@ -170,7 +170,7 @@ export function ImageStudio({ uid, emailVerified, artifacts }: ImageStudioProps)
               <select
                 value={aspectRatio}
                 onChange={(e) => setAspectRatio(e.target.value as typeof aspectRatio)}
-                className="px-3 py-1.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-xs font-medium"
+                className="px-3 py-1.5 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#121215] text-xs font-medium"
               >
                 <option value="1:1">1:1 Square</option>
                 <option value="16:9">16:9 Widescreen</option>
@@ -181,12 +181,12 @@ export function ImageStudio({ uid, emailVerified, artifacts }: ImageStudioProps)
           </div>
 
           {tab === 'analyze' && (
-            <div className="flex flex-col sm:flex-row items-center gap-4 p-4 rounded-xl border border-dashed border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922]">
+            <div className="flex flex-col sm:flex-row items-center gap-4 p-4 rounded-xl border border-dashed border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#121215]">
               <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleFileChange} />
               <button
                 type="button"
                 onClick={() => fileRef.current?.click()}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] text-xs font-medium"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#18181D] text-xs font-medium hover:border-[#7C52DC] transition-colors"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>{uploadImage ? 'Change Image' : 'Upload Image to Analyze'}</span>
@@ -195,7 +195,7 @@ export function ImageStudio({ uid, emailVerified, artifacts }: ImageStudioProps)
                 <img
                   src={uploadImage.preview}
                   alt="Uploaded preview"
-                  className="h-20 w-20 object-cover rounded-xl border border-[#E4E1EE] dark:border-[#292936]"
+                  className="h-20 w-20 object-cover rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34]"
                 />
               )}
             </div>
@@ -210,7 +210,7 @@ export function ImageStudio({ uid, emailVerified, artifacts }: ImageStudioProps)
                 ? 'Ask anything about the uploaded image...'
                 : 'Describe the visual scene, architecture, composition, lighting, and palette...'
             }
-            className="w-full p-3 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-sm focus:outline-none focus:border-[#8057DC]"
+            className="w-full p-3.5 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#121215] text-sm focus:outline-none focus:border-[#7C52DC] dark:focus:border-[#9670F5]"
           />
 
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -218,9 +218,9 @@ export function ImageStudio({ uid, emailVerified, artifacts }: ImageStudioProps)
               type="button"
               onClick={handleEnhancePrompt}
               disabled={enhancing || !prompt.trim()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] text-xs font-medium hover:border-[#8057DC] disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#121215] text-xs font-medium hover:border-[#7C52DC] transition-colors disabled:opacity-40"
             >
-              {enhancing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5 text-[#8057DC] dark:text-[#9670F5]" />}
+              {enhancing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5]" />}
               <span>Enhance Prompt</span>
             </button>
 
@@ -228,7 +228,7 @@ export function ImageStudio({ uid, emailVerified, artifacts }: ImageStudioProps)
               type="button"
               onClick={handleGenerate}
               disabled={loading || !prompt.trim() || (tab === 'analyze' && !uploadImage)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#8057DC] dark:bg-[#9670F5] text-white text-sm font-medium hover:opacity-90 disabled:opacity-50"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#7C52DC] hover:bg-[#6B42CB] dark:bg-[#9670F5] dark:hover:bg-[#A483F8] text-white text-sm font-medium transition-colors duration-150 disabled:opacity-45"
             >
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <ImageIcon className="w-4 h-4" />}
               <span>
@@ -248,8 +248,32 @@ export function ImageStudio({ uid, emailVerified, artifacts }: ImageStudioProps)
           )}
         </div>
 
+        {loading && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] overflow-hidden">
+              <div className="aspect-video bg-[#F1F0F6] dark:bg-[#202027] luna-skeleton" />
+              <div className="p-3.5 space-y-2">
+                <div className="h-3.5 w-3/4 rounded bg-[#F1F0F6] dark:bg-[#202027] luna-skeleton" />
+                <div className="h-3 w-1/3 rounded bg-[#F1F0F6] dark:bg-[#202027] luna-skeleton" />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {!loading && gallery.length === 0 && !analysisText && (
+          <div className="rounded-2xl border border-dashed border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9]/40 dark:bg-[#18181D]/40 px-6 py-10 text-center space-y-1.5">
+            <ImageIcon className="w-6 h-6 mx-auto text-[#7C52DC] dark:text-[#9670F5] opacity-80" />
+            <div className="text-sm font-medium text-[#14131A] dark:text-[#F2F2F6]">
+              Your generated visuals will appear here
+            </div>
+            <p className="text-xs text-[#666474] dark:text-[#9492A2] max-w-md mx-auto">
+              Synthesize crisp vector illustrations, generate raster artwork, or upload an image for visual analysis.
+            </p>
+          </div>
+        )}
+
         {analysisText && (
-          <div className="rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] p-5">
+          <div className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-5">
             <h2 className="font-display text-sm font-semibold mb-3">Visual Analysis</h2>
             <MarkdownRenderer content={analysisText} />
           </div>
@@ -260,9 +284,9 @@ export function ImageStudio({ uid, emailVerified, artifacts }: ImageStudioProps)
             {gallery.map((item) => (
               <div
                 key={item.id}
-                className="rounded-2xl border border-[#E4E1EE] dark:border-[#292936] bg-white dark:bg-[#111116] overflow-hidden"
+                className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] overflow-hidden"
               >
-                <div className="aspect-video bg-[#FAF9FC] dark:bg-[#09090D] flex items-center justify-center p-3">
+                <div className="aspect-video bg-[#F7F7F9] dark:bg-[#0C0C0F] flex items-center justify-center p-3">
                   <img
                     src={item.imageUrl}
                     alt={item.prompt}
@@ -270,17 +294,17 @@ export function ImageStudio({ uid, emailVerified, artifacts }: ImageStudioProps)
                     className="max-h-full max-w-full object-contain rounded-lg"
                   />
                 </div>
-                <div className="p-3.5 flex items-center justify-between gap-3 border-t border-[#E4E1EE] dark:border-[#292936]">
+                <div className="p-3.5 flex items-center justify-between gap-3 border-t border-[#E6E5EE] dark:border-[#2A2A34]">
                   <div className="min-w-0">
                     <div className="text-xs font-medium truncate">{item.prompt}</div>
-                    <div className="text-[11px] text-[#777386] dark:text-[#92909F]">
+                    <div className="text-[11px] text-[#666474] dark:text-[#9492A2]">
                       {item.modelUsed} · {item.aspectRatio}
                     </div>
                   </div>
                   <a
                     href={item.imageUrl}
                     download={`luna-${item.id}.${item.imageUrl.includes('svg') ? 'svg' : 'png'}`}
-                    className="p-2 rounded-lg border border-[#E4E1EE] dark:border-[#292936] hover:border-[#8057DC] shrink-0"
+                    className="p-2 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] hover:border-[#7C52DC] shrink-0 transition-colors"
                     title="Download"
                   >
                     <Download className="w-3.5 h-3.5" />

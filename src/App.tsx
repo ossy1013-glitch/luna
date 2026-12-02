@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, sendEmailVerification, type User } from 'firebase/auth';
-import { Globe, Loader2, Menu, Moon, Sun, Volume2 } from 'lucide-react';
+import { ArrowLeft, Download, Menu } from 'lucide-react';
 import {
   auth,
   createConversationRecord,
@@ -21,13 +21,13 @@ import {
   updateConversationRecord,
 } from './lib/firebase';
 import { detectDirectFileIntent, generateDirectFile } from './lib/exportHelper';
-import { LANGUAGES, t } from './i18n/translations';
-import { LunaLogo } from './components/LunaLogo';
+import { t } from './i18n/translations';
 import { Sidebar } from './components/Sidebar';
 import { ChatWorkspace, type ChatOutputTarget } from './components/ChatWorkspace';
 import { AuthModal } from './components/AuthModal';
 import { SettingsModal } from './components/SettingsModal';
 import { VoiceAssistantModal } from './components/VoiceAssistantModal';
+import { AppShellSkeleton, WorkspaceSkeleton } from './components/WorkspaceSkeleton';
 import type {
   ChatAttachment,
   ChatMessage,
@@ -89,6 +89,9 @@ export default function App() {
     return { ...DEFAULT_PREFERENCES, theme: savedTheme, language: savedLang };
   });
 
+  const [selectedModel, setSelectedModel] = useState<string>(
+    () => preferences.defaultModel || 'gemini-3.1-flash-lite',
+  );
   const [mode, setMode] = useState<WorkspaceMode>('chat');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -96,6 +99,8 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
 
   // Cloud + guest conversation state
   const [cloudConversations, setCloudConversations] = useState<Conversation[]>([]);
@@ -163,6 +168,9 @@ export default function App() {
           setUserProfile(profile);
           if (profile.preferences) {
             setPreferences(profile.preferences);
+            if (profile.preferences.defaultModel) {
+              setSelectedModel(profile.preferences.defaultModel);
+            }
           }
         } catch {
           setUserProfile({
@@ -215,6 +223,10 @@ export default function App() {
   }, [activeConversationId, firebaseUser?.uid, firebaseUser?.emailVerified]);
 
   const conversations = isVerifiedCloud ? cloudConversations : guestConversations;
+  const activeConversation = useMemo(
+    () => conversations.find((c) => c.id === activeConversationId) || null,
+    [conversations, activeConversationId],
+  );
   const activeMessages = useMemo(() => {
     if (!activeConversationId) return [];
     if (isVerifiedCloud) return cloudMessages;
@@ -222,6 +234,24 @@ export default function App() {
   }, [activeConversationId, isVerifiedCloud, cloudMessages, guestMessagesMap]);
 
   const labels = t(preferences.language);
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    const onEscape = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') setExportMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onEscape);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onEscape);
+    };
+  }, [exportMenuOpen]);
 
   const cycleTheme = () => {
     const isDarkNow = document.documentElement.classList.contains('dark');
@@ -233,8 +263,9 @@ export default function App() {
     }
   };
 
-  const handleLanguageSwitch = (lang: LanguageCode) => {
-    const nextPrefs = { ...preferences, language: lang };
+  const handleModelChange = (modelId: string) => {
+    setSelectedModel(modelId);
+    const nextPrefs = { ...preferences, defaultModel: modelId };
     setPreferences(nextPrefs);
     if (firebaseUser && firebaseUser.emailVerified) {
       saveUserPreferences(firebaseUser.uid, nextPrefs).catch(() => {});
@@ -598,7 +629,7 @@ export default function App() {
       activeConversationId,
       nextHistory,
       [],
-      preferences.defaultModel,
+      selectedModel,
       'LOW',
       false,
     );
@@ -613,7 +644,7 @@ export default function App() {
       activeConversationId,
       historyUpToUser,
       [],
-      preferences.defaultModel,
+      selectedModel,
       'LOW',
       false,
     );
@@ -628,7 +659,7 @@ export default function App() {
       userId: firebaseUser?.uid || 'guest',
       title: `Branch · ${message.content.slice(0, 42)}`,
       mode: 'chat',
-      model: preferences.defaultModel,
+      model: selectedModel,
       language: preferences.language,
       pinned: false,
       messageCount: slice.length,
@@ -670,14 +701,7 @@ export default function App() {
   };
 
   if (!authReady) {
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#FAF9FC] dark:bg-[#09090D] gap-4">
-        <LunaLogo size={42} showWordmark={false} />
-        <div className="font-display text-sm font-semibold tracking-tight text-[#17151F] dark:text-[#F7F6FA]">
-          LUNA AI
-        </div>
-      </div>
-    );
+    return <AppShellSkeleton />;
   }
 
   const modeTitleMap: Record<WorkspaceMode, string> = {
@@ -693,8 +717,13 @@ export default function App() {
     admin: labels.adminDashboard,
   };
 
+  const headerTitle =
+    mode === 'chat' && activeConversation ? activeConversation.title : modeTitleMap[mode];
+
+  const isHomeScreen = mode === 'chat' && activeMessages.length === 0;
+
   return (
-    <div className="h-screen w-screen overflow-hidden flex bg-[#FAF9FC] dark:bg-[#09090D] text-[#17151F] dark:text-[#F7F6FA]">
+    <div className="h-screen w-full overflow-hidden flex bg-[#FFFFFF] dark:bg-[#121215] text-[#14131A] dark:text-[#F2F2F6]">
       <Sidebar
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
@@ -709,6 +738,13 @@ export default function App() {
           setMode('chat');
         }}
         onNewChat={() => setActiveConversationId(null)}
+        onTogglePinConversation={async (id, pinned) => {
+          if (isVerifiedCloud) await updateConversationRecord(id, { pinned });
+          else
+            setGuestConversations((prev) =>
+              prev.map((c) => (c.id === id ? { ...c, pinned } : c)),
+            );
+        }}
         onRenameConversation={async (id, title) => {
           if (isVerifiedCloud) await updateConversationRecord(id, { title });
           else
@@ -722,6 +758,8 @@ export default function App() {
           else setGuestConversations((prev) => prev.filter((c) => c.id !== id));
         }}
         language={preferences.language}
+        theme={preferences.theme}
+        onToggleTheme={cycleTheme}
         user={userProfile}
         isAdmin={isAdmin}
         onOpenAuth={() => setAuthModalOpen(true)}
@@ -730,63 +768,92 @@ export default function App() {
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-full">
-        {/* Clean Top Workspace Bar */}
-        <header className="h-14 shrink-0 px-4 sm:px-6 border-b border-[#E4E1EE] dark:border-[#292936] bg-white/80 dark:bg-[#111116]/80 backdrop-blur-md flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
+        {/* Whisper-quiet Top Bar (mobile drawer trigger on Home Screen, clean title/export in Chat, back link in Tools) */}
+        <header
+          className={`h-12 shrink-0 px-3 sm:px-5 flex items-center justify-between gap-3 ${
+            isHomeScreen
+              ? 'lg:hidden'
+              : 'border-b border-[#E6E5EE]/70 dark:border-[#22222B] bg-[#FFFFFF]/90 dark:bg-[#121215]/90 backdrop-blur-md'
+          }`}
+        >
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open menu"
-              className="lg:hidden p-2 rounded-xl text-[#777386] dark:text-[#92909F] hover:bg-[#F1EFF6] dark:hover:bg-[#191922]"
+              className="lg:hidden p-2 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:bg-[#F1F0F6] dark:hover:bg-[#18181D] transition-colors duration-150"
             >
-              <Menu className="w-5 h-5" />
+              <Menu className="w-4 h-4" />
             </button>
-            <span className="font-display text-sm font-semibold truncate">
-              {modeTitleMap[mode]}
-            </span>
+
+            {mode !== 'chat' ? (
+              <div className="flex items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setMode('chat')}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#18181D] transition-colors duration-150 shrink-0"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Chat</span>
+                </button>
+                <span className="text-[#E6E5EE] dark:text-[#2A2A34]">/</span>
+                <span className="font-display text-[13px] font-medium truncate text-[#14131A] dark:text-[#F2F2F6]">
+                  {headerTitle}
+                </span>
+              </div>
+            ) : (
+              !isHomeScreen && (
+                <span className="font-display text-[13px] font-medium truncate text-[#14131A] dark:text-[#F2F2F6]">
+                  {headerTitle}
+                </span>
+              )
+            )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922]">
-              <Globe className="w-3.5 h-3.5 text-[#777386] dark:text-[#92909F]" />
-              <select
-                value={preferences.language}
-                onChange={(e) => handleLanguageSwitch(e.target.value as LanguageCode)}
-                aria-label={labels.language}
-                className="bg-transparent text-xs font-medium focus:outline-none"
+          {mode === 'chat' && activeMessages.length > 0 && (
+            <div className="relative shrink-0" ref={exportMenuRef}>
+              <button
+                type="button"
+                onClick={() => setExportMenuOpen((o) => !o)}
+                aria-expanded={exportMenuOpen}
+                aria-label="Export conversation"
+                title="Export conversation"
+                className="p-2 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#18181D] transition-colors duration-150"
               >
-                {LANGUAGES.map((l) => (
-                  <option key={l.code} value={l.code} className="bg-white dark:bg-[#111116]">
-                    {l.nativeLabel}
-                  </option>
-                ))}
-              </select>
+                <Download className="w-4 h-4" />
+              </button>
+
+              {exportMenuOpen && (
+                <div className="absolute end-0 top-full mt-1.5 w-44 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] shadow-xl p-1 z-30 space-y-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleExportConversation('md');
+                    }}
+                    className="w-full text-start px-3 py-1.5 rounded-lg text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C]"
+                  >
+                    Export Markdown (.md)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleExportConversation('json');
+                    }}
+                    className="w-full text-start px-3 py-1.5 rounded-lg text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C]"
+                  >
+                    Export JSON (.json)
+                  </button>
+                </div>
+              )}
             </div>
-
-            <button
-              type="button"
-              onClick={() => setVoiceModalOpen(true)}
-              aria-label={labels.voiceAssistant}
-              className="p-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-[#777386] dark:text-[#92909F] hover:text-[#17151F] dark:hover:text-[#F7F6FA] transition-colors"
-            >
-              <Volume2 className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={cycleTheme}
-              aria-label={labels.theme}
-              className="p-2 rounded-xl border border-[#E4E1EE] dark:border-[#292936] bg-[#FAF9FC] dark:bg-[#191922] text-[#777386] dark:text-[#92909F] hover:text-[#17151F] dark:hover:text-[#F7F6FA] transition-colors"
-            >
-              <Sun className="w-4 h-4 hidden dark:block" />
-              <Moon className="w-4 h-4 block dark:hidden" />
-            </button>
-          </div>
+          )}
         </header>
 
         {/* Unverified Email Banner (for new email/password registrations) */}
         {firebaseUser && !firebaseUser.emailVerified && (
-          <div className="px-4 sm:px-6 py-2.5 bg-[#8057DC]/10 dark:bg-[#9670F5]/15 border-b border-[#8057DC]/25 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="px-4 sm:px-6 py-2 bg-[#7C52DC]/10 dark:bg-[#9670F5]/15 border-b border-[#7C52DC]/20 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span>
               Verify your email ({firebaseUser.email}) to activate real-time Firestore cloud sync.
             </span>
@@ -794,7 +861,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => sendEmailVerification(firebaseUser)}
-                className="underline font-medium text-[#8057DC] dark:text-[#B8A0FF]"
+                className="underline font-medium text-[#7C52DC] dark:text-[#B8A0FF]"
               >
                 Resend email
               </button>
@@ -804,7 +871,7 @@ export default function App() {
                   await firebaseUser.reload();
                   window.location.reload();
                 }}
-                className="px-2.5 py-1 rounded-lg bg-[#8057DC] text-white font-medium"
+                className="px-2.5 py-1 rounded-lg bg-[#7C52DC] text-white font-medium"
               >
                 I verified
               </button>
@@ -814,13 +881,7 @@ export default function App() {
 
         {/* Active Workspace Viewport */}
         <main className="flex-1 min-h-0 overflow-hidden">
-          <Suspense
-            fallback={
-              <div className="h-full flex items-center justify-center">
-                <Loader2 className="w-6 h-6 animate-spin text-[#8057DC] dark:text-[#9670F5]" />
-              </div>
-            }
-          >
+          <Suspense fallback={<WorkspaceSkeleton />}>
             {mode === 'chat' && (
               <ChatWorkspace
                 messages={activeMessages}
@@ -845,7 +906,8 @@ export default function App() {
                 isStreaming={isStreaming}
                 onStopStreaming={() => abortRef.current?.abort()}
                 language={preferences.language}
-                defaultModel={preferences.defaultModel}
+                selectedModel={selectedModel}
+                onSelectModel={handleModelChange}
                 voiceName={preferences.voiceName}
                 onSwitchMode={setMode}
                 onOpenVoiceAssistant={() => setVoiceModalOpen(true)}
@@ -925,6 +987,9 @@ export default function App() {
         user={userProfile}
         onUpdatePreferences={async (prefs, displayName) => {
           setPreferences(prefs);
+          if (prefs.defaultModel) {
+            setSelectedModel(prefs.defaultModel);
+          }
           if (firebaseUser && firebaseUser.emailVerified) {
             await saveUserPreferences(firebaseUser.uid, prefs, displayName);
             if (userProfile && displayName) {
