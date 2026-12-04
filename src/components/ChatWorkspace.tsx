@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent } from 'react';
 import {
+  AlertCircle,
   ArrowUp,
   Check,
   ChevronDown,
@@ -35,6 +36,7 @@ import { t } from '../i18n/translations';
 import { getLunaModelInfo, LUNA_MODELS } from '../lib/models';
 import {
   connectGoogleSlides,
+  formatGoogleAuthError,
   getGoogleAccessToken,
   hasGoogleSlidesAccess,
   subscribeGoogleTokenStatus,
@@ -298,7 +300,7 @@ export function ChatWorkspace({
             body: JSON.stringify({
               audioBase64: base64,
               mimeType: blob.type || 'audio/webm',
-              language,
+              language: 'auto',
             }),
           });
           const data = await res.json();
@@ -762,9 +764,9 @@ export function ChatWorkspace({
   if (isEmptyState) {
     return (
       <div className="flex-1 h-full flex flex-col items-center justify-center px-4 sm:px-6 pb-10 overflow-y-auto overflow-x-hidden bg-[#FFFFFF] dark:bg-[#121215]">
-        <div className="w-full max-w-[700px] mx-auto flex flex-col items-center">
+        <div className="w-full max-w-[700px] mx-auto flex flex-col items-center luna-home-reveal">
           <div className="mb-4">
-            <LunaLogo size={32} showWordmark={false} />
+            <LunaLogo size={48} showWordmark={false} variant="circle" animateOpening={true} />
           </div>
 
           <h1 className="font-display text-2xl sm:text-[30px] font-semibold tracking-tight text-center text-[#14131A] dark:text-[#F2F2F6] mb-6 text-balance">
@@ -814,15 +816,15 @@ export function ChatWorkspace({
               >
                 {!isUser && (
                   <div className="flex items-center gap-2 mb-1.5 text-xs text-[#666474] dark:text-[#9492A2]">
-                    <LunaLogo size={18} showWordmark={false} />
+                    <LunaLogo
+                      size={20}
+                      showWordmark={false}
+                      variant="circle"
+                      isAnswering={isLastAssistantStreaming}
+                    />
                     <span className="font-display font-medium text-[#14131A] dark:text-[#F2F2F6]">
-                      LUNA
+                      {msgModelLabel}
                     </span>
-                    <span aria-hidden="true">·</span>
-                    <span>{msgModelLabel}</span>
-                    {isLastAssistantStreaming && (
-                      <Loader2 className="w-3 h-3 animate-spin text-[#7C52DC] dark:text-[#9670F5]" />
-                    )}
                   </div>
                 )}
 
@@ -876,17 +878,47 @@ export function ChatWorkspace({
                       </div>
                     </div>
                   ) : isUser ? (
-                    <p className="text-[15px] leading-relaxed whitespace-pre-wrap break-words">
+                    <p
+                      dir="auto"
+                      className="text-[15px] leading-relaxed whitespace-pre-wrap break-words"
+                    >
                       {msg.content}
                     </p>
                   ) : !msg.content && isLastAssistantStreaming ? (
-                    <div className="space-y-2.5 py-1.5 max-w-xl" aria-label="Generating response">
-                      <div className="h-3.5 w-[88%] rounded-md bg-[#F1F0F6] dark:bg-[#202027] luna-skeleton" />
-                      <div className="h-3.5 w-[72%] rounded-md bg-[#F1F0F6] dark:bg-[#202027] luna-skeleton" />
-                      <div className="h-3.5 w-[48%] rounded-md bg-[#F1F0F6] dark:bg-[#202027] luna-skeleton" />
+                    <div
+                      className="flex items-center gap-2.5 py-2"
+                      aria-label="LUNA is generating a response"
+                    >
+                      <LunaLogo
+                        size={26}
+                        showWordmark={false}
+                        variant="circle"
+                        isAnswering={true}
+                      />
+                      <span className="text-xs font-medium text-[#666474] dark:text-[#9492A2]">
+                        Thinking...
+                      </span>
+                    </div>
+                  ) : msg.content.startsWith('Error: ') && !isLastAssistantStreaming ? (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-red-200 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/25 px-3.5 py-3 text-sm text-red-700 dark:text-red-300">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600 dark:text-red-400" />
+                        <span className="leading-relaxed">
+                          {msg.content.replace(/^Error:\s*/, '')}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onRegenerate(msg.id)}
+                        disabled={isStreaming}
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-[10px] border border-red-200 dark:border-red-800/70 bg-white dark:bg-[#18181D] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:border-[#7C52DC] dark:hover:border-[#9670F5] transition-colors shrink-0 disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Retry</span>
+                      </button>
                     </div>
                   ) : (
-                    <div className="space-y-3 min-w-0">
+                    <div dir="auto" className="space-y-3 min-w-0">
                       <MarkdownRenderer
                         content={msg.content}
                         isStreaming={isLastAssistantStreaming}
@@ -948,10 +980,10 @@ export function ChatWorkspace({
                                       } catch (err) {
                                         setSlidesErrorByMsgId((p) => ({
                                           ...p,
-                                          [msg.id]:
-                                            err instanceof Error
-                                              ? err.message
-                                              : 'Failed to create Google Slides deck.',
+                                          [msg.id]: formatGoogleAuthError(
+                                            err,
+                                            'Failed to create Google Slides deck.',
+                                          ),
                                         }));
                                       } finally {
                                         setPushingSlidesMsgId(null);
@@ -986,10 +1018,10 @@ export function ChatWorkspace({
                                       } catch (err) {
                                         setSlidesErrorByMsgId((p) => ({
                                           ...p,
-                                          [msg.id]:
-                                            err instanceof Error
-                                              ? err.message
-                                              : 'Google Slides connection cancelled.',
+                                          [msg.id]: formatGoogleAuthError(
+                                            err,
+                                            'Google Slides connection cancelled.',
+                                          ),
                                         }));
                                       } finally {
                                         setPushingSlidesMsgId(null);
@@ -1210,11 +1242,12 @@ export function ChatWorkspace({
                                             msg.content
                                               .split('\n')
                                               .find((l) => l.trim().length > 0) || 'LUNA AI Output';
+                                          const exportLang = /[\u0600-\u06FF]/.test(msg.content) ? 'ar' : 'en';
                                           const result = await exportMarkdownMessageDirectly(
                                             fmt,
                                             titleLine,
                                             msg.content,
-                                            language,
+                                            exportLang,
                                           );
                                           if (result?.googleSlidesUrl) {
                                             setSlidesLinksByMsgId((p) => ({

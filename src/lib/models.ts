@@ -12,14 +12,28 @@ export const LUNA_MODELS: LunaModelInfo[] = [
     label: 'LUNA Swift',
     shortLabel: 'Swift',
     tier: 'Fast',
-    description: 'Low-latency intelligence for daily chat, coding, and writing',
+    description: 'Low-latency Gemini intelligence for daily chat, coding, and writing',
   },
   {
     id: 'gemini-4-hydrogen',
     label: 'LUNA Hydrogen',
     shortLabel: 'Hydrogen',
     tier: 'Deep',
-    description: 'Advanced reasoning for complex synthesis, architecture, and analysis',
+    description: 'Advanced Gemini reasoning for complex synthesis, architecture, and analysis',
+  },
+  {
+    id: 'gpt-4o-mini',
+    label: 'Luna Mini',
+    shortLabel: 'Luna Mini',
+    tier: 'Fast',
+    description: 'Fast, reliable LUNA intelligence for daily chat, coding, and writing',
+  },
+  {
+    id: 'gpt-4o',
+    label: 'Luna Pro',
+    shortLabel: 'Luna Pro',
+    tier: 'Pro',
+    description: 'Flagship LUNA intelligence for complex reasoning, coding, and synthesis',
   },
 ];
 

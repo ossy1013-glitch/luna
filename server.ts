@@ -2,17 +2,30 @@ import 'dotenv/config';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import { Type } from '@google/genai';
 import {
-  ai,
-  buildThinkingConfig,
+  detectPromptLanguage,
   formatGeminiError,
+  generateUnifiedText,
+  getDefaultInternalModel,
+  getOpenAiApiKeys,
+  hasUsableGeminiKey,
+  hasUsableOpenAiKey,
   parseGeminiJson,
   resolveModel,
+  runWithGeminiKeyRotation,
+  streamUnifiedText,
   SUPPORTED_MODELS,
-  withGeminiFallback,
 } from './server/gemini.ts';
+import {
+  callOpenAiImageGeneration,
+  callOpenAiTranscribe,
+  callOpenAiTts,
+  getOpenAiFailureCategory,
+  getUsableOpenAiKeys,
+} from './server/openai.ts';
 import { performLiveWebSearch, searchWebImages } from './server/webSearch.ts';
 import {
   optionalAuth,
@@ -66,9 +79,13 @@ app.use('/api', apiLimiter);
 
 // Health & model roster
 app.get('/api/health', (_req, res) => {
+  const openaiConfigured = hasUsableOpenAiKey();
   res.json({
     ok: true,
     service: 'LUNA AI Platform',
+    geminiConfigured: hasUsableGeminiKey(),
+    openaiConfigured,
+    openaiStatus: openaiConfigured ? 'ok' : getOpenAiFailureCategory(),
     timestamp: new Date().toISOString(),
     models: SUPPORTED_MODELS,
   });
@@ -116,9 +133,13 @@ app.post('/api/gemini/chat', optionalAuth, async (req: AuthenticatedRequest, res
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
 
   const controller = new AbortController();
-  req.on('close', () => controller.abort());
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
 
   try {
     const selectedModel = resolveModel(model);
@@ -132,9 +153,7 @@ app.post('/api/gemini/chat', optionalAuth, async (req: AuthenticatedRequest, res
             : 'Balance clarity, thoroughness, and readability.';
 
     const langDirective =
-      language && language !== 'auto'
-        ? `Respond in language code "${language}" unless the user explicitly writes in or requests another language.`
-        : 'Automatically detect the user language and respond fluently in the exact same language (including proper RTL Arabic when Arabic is used).';
+      'Automatically detect the exact language of the user\'s latest question or message and respond completely in that exact same language (including proper RTL Arabic when Arabic is used), without following app UI settings unless the user explicitly asks to translate or answer in a different language.';
 
     const systemInstruction = [
       'You are LUNA AI ("Intelligence Without Limits"), a flagship unified AI operating platform.',
@@ -144,9 +163,10 @@ app.post('/api/gemini/chat', optionalAuth, async (req: AuthenticatedRequest, res
       'Be accurate, honest about uncertainty, and never fabricate citations.',
     ].join(' ');
 
-    const contents = messages.map((m, idx) => {
+    const recentMessages = messages.slice(-24);
+    const contents = recentMessages.map((m, idx) => {
       const parts: Array<Record<string, unknown>> = [];
-      const isLastUser = idx === messages.length - 1 && m.role === 'user';
+      const isLastUser = idx === recentMessages.length - 1 && m.role === 'user';
 
       if (isLastUser && Array.isArray(attachments)) {
         for (const att of attachments.slice(0, 5)) {
@@ -175,7 +195,10 @@ app.post('/api/gemini/chat', optionalAuth, async (req: AuthenticatedRequest, res
     if (useSearch) {
       const lastUserMessage = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
       if (lastUserMessage.trim()) {
-        const searchBundle = await performLiveWebSearch(lastUserMessage, language || 'auto');
+        const searchBundle = await performLiveWebSearch(
+          lastUserMessage,
+          detectPromptLanguage(lastUserMessage),
+        );
         if (searchBundle.contextText) {
           searchCitations = searchBundle.sources;
           finalContents = contents.map((item, idx) => {
@@ -196,18 +219,13 @@ app.post('/api/gemini/chat', optionalAuth, async (req: AuthenticatedRequest, res
       }
     }
 
-    const buildConfig = (modelId: string) => ({
+    const { chunks: stream, modelUsed } = await streamUnifiedText({
+      primaryModel: selectedModel,
+      contents: finalContents,
       systemInstruction,
-      ...buildThinkingConfig(modelId, thinkingLevel),
+      thinkingLevel,
+      signal: controller.signal,
     });
-
-    const { result: stream, modelUsed } = await withGeminiFallback(selectedModel, (m) =>
-      ai.models.generateContentStream({
-        model: m,
-        contents: finalContents,
-        config: buildConfig(m),
-      }),
-    );
 
     const citationsMap = new Map<string, { title: string; uri: string }>(
       searchCitations.map((c) => [c.uri, c]),
@@ -241,13 +259,15 @@ app.post('/api/gemini/chat', optionalAuth, async (req: AuthenticatedRequest, res
       res.end();
     }
   } catch (err) {
-    const formatted = formatGeminiError(err);
-    res.write(`data: ${JSON.stringify({ type: 'error', error: formatted.message, code: formatted.code })}\n\n`);
-    res.end();
+    if (!controller.signal.aborted) {
+      const formatted = formatGeminiError(err);
+      res.write(`data: ${JSON.stringify({ type: 'error', error: formatted.message, code: formatted.code })}\n\n`);
+      res.end();
+    }
   }
 });
 
-// Utility single-turn text helper (for Office Add-in & prompt helpers)
+// Utility single-turn text helper (for Office Add-in, chat theme titling & prompt helpers)
 app.post('/api/gemini/utility', async (req, res) => {
   try {
     const { task, content } = req.body as { task?: string; content?: string };
@@ -256,20 +276,37 @@ app.post('/api/gemini/utility', async (req, res) => {
       return;
     }
     const prompt =
-      task === 'rewrite_slide_text'
-        ? `Rewrite and elevate the following presentation slide text to be crisp, executive-ready, and persuasive. Return only the improved text:\n\n${content}`
-        : task === 'speaker_notes'
-          ? `Write natural, insightful presenter speaker notes (120-180 words) for a slide containing:\n\n${content}`
-          : content;
+      task === 'chat_title'
+        ? `Summarize the main theme of this conversation into a concise, descriptive 3 to 6 word chat title.
+Rules:
+- Write the title in the EXACT same language as the conversation.
+- Capture the core topic or goal (ignore greetings like "hi" or "hello").
+- Return ONLY the plain title text with no quotes, markdown, emojis, or trailing punctuation.
 
-    const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      ai.models.generateContent({
-        model: m,
-        contents: prompt,
-        config: buildThinkingConfig(m, 'MINIMAL'),
-      }),
-    );
-    res.json({ result: (response.text || '').trim() });
+Conversation:
+${content.slice(0, 3000)}`
+        : task === 'rewrite_slide_text'
+          ? `Rewrite and elevate the following presentation slide text to be crisp, executive-ready, and persuasive. Return only the improved text:\n\n${content}`
+          : task === 'speaker_notes'
+            ? `Write natural, insightful presenter speaker notes (120-180 words) for a slide containing:\n\n${content}`
+            : content;
+
+    const { text } = await generateUnifiedText({
+      primaryModel: getDefaultInternalModel(),
+      contents: prompt,
+      thinkingLevel: 'MINIMAL',
+    });
+    const result =
+      task === 'chat_title'
+        ? text
+            .split('\n')[0]
+            .replace(/^(title|subject|topic)\s*:\s*/i, '')
+            .replace(/^["'`«»#*•\-\s]+|["'`«»#*.\s]+$/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .slice(0, 80)
+        : text;
+    res.json({ result });
   } catch (err) {
     const formatted = formatGeminiError(err);
     res.status(formatted.status).json({ error: formatted.message });
@@ -293,12 +330,12 @@ app.post('/api/gemini/research', optionalAuth, async (req, res) => {
   res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
   res.setHeader('Cache-Control', 'no-cache, no-transform');
   res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
 
   try {
     const langInstruction =
-      language && language !== 'auto'
-        ? `Write the research output in language "${language}".`
-        : 'Respond in the same language as the research query.';
+      'Automatically detect the language of the research query and write the entire research output in that exact same language (unless the query explicitly asks for another language).';
 
     const modeDirective =
       mode === 'quick'
@@ -315,7 +352,11 @@ app.post('/api/gemini/research', optionalAuth, async (req, res) => {
     res.write(`data: ${JSON.stringify({ type: 'stage', stage: 'Searching live web sources and extracting verified references...' })}\n\n`);
 
     const requestedUrls = Array.isArray(urls) ? urls.slice(0, 6) : [];
-    const webBundle = await performLiveWebSearch(query.trim(), language || 'auto', requestedUrls);
+    const webBundle = await performLiveWebSearch(
+      query.trim(),
+      detectPromptLanguage(query),
+      requestedUrls,
+    );
 
     res.write(
       `data: ${JSON.stringify({
@@ -334,16 +375,12 @@ app.post('/api/gemini/research', optionalAuth, async (req, res) => {
       .filter(Boolean)
       .join('\n');
 
-    const { result: stream } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      ai.models.generateContentStream({
-        model: m,
-        contents: groundedPrompt,
-        config: {
-          systemInstruction: `You are LUNA Deep Research Agent. ${langInstruction} ${modeDirective} Base claims on the provided live web sources, cite source titles/URLs inline where appropriate, and explicitly distinguish verified evidence from uncertain claims.`,
-          ...buildThinkingConfig(m, mode === 'quick' ? 'MINIMAL' : 'LOW'),
-        },
-      }),
-    );
+    const { chunks: stream } = await streamUnifiedText({
+      primaryModel: getDefaultInternalModel(),
+      contents: groundedPrompt,
+      systemInstruction: `You are LUNA Deep Research Agent. ${langInstruction} ${modeDirective} Base claims on the provided live web sources, cite source titles/URLs inline where appropriate, and explicitly distinguish verified evidence from uncertain claims.`,
+      thinkingLevel: mode === 'quick' ? 'MINIMAL' : 'LOW',
+    });
 
     const sources = new Map<string, { title: string; uri: string }>(
       webBundle.sources.map((s) => [s.uri, s]),
@@ -386,44 +423,40 @@ app.post('/api/gemini/plan', optionalAuth, async (req, res) => {
       return;
     }
 
-    const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      ai.models.generateContent({
-        model: m,
-        contents: `Objective: ${objective.trim()}\nAdditional Context: ${context || 'None'}\nLanguage: ${language || 'en'}`,
-        config: {
-          systemInstruction:
-            'You are LUNA Planning Mode. Break complex objectives into 4 to 8 clear, ordered, actionable tasks with tools, dependencies, and concise reasoning summaries. Always populate every required JSON field including tasks.',
-          ...buildThinkingConfig(m, 'LOW'),
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            required: ['title', 'objective', 'reasoningSummary', 'requirements', 'tasks'],
-            properties: {
-              title: { type: Type.STRING },
-              objective: { type: Type.STRING },
-              reasoningSummary: { type: Type.STRING },
-              requirements: { type: Type.ARRAY, items: { type: Type.STRING } },
-              tasks: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  required: ['id', 'title', 'description', 'tool'],
-                  properties: {
-                    id: { type: Type.STRING },
-                    title: { type: Type.STRING },
-                    description: { type: Type.STRING },
-                    tool: { type: Type.STRING },
-                    dependsOn: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  },
-                },
+    const { text } = await generateUnifiedText({
+      primaryModel: getDefaultInternalModel(),
+      contents: `Objective: ${objective.trim()}\nAdditional Context: ${context || 'None'}`,
+      systemInstruction:
+        'You are LUNA Planning Mode. Break complex objectives into 4 to 8 clear, ordered, actionable tasks with tools, dependencies, and concise reasoning summaries. Always populate every required JSON field including tasks. Automatically write all fields (title, objective, reasoningSummary, requirements, task titles, and task descriptions) in the exact same language as the user Objective.',
+      thinkingLevel: 'LOW',
+      jsonMode: true,
+      responseSchema: {
+        type: Type.OBJECT,
+        required: ['title', 'objective', 'reasoningSummary', 'requirements', 'tasks'],
+        properties: {
+          title: { type: Type.STRING },
+          objective: { type: Type.STRING },
+          reasoningSummary: { type: Type.STRING },
+          requirements: { type: Type.ARRAY, items: { type: Type.STRING } },
+          tasks: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              required: ['id', 'title', 'description', 'tool'],
+              properties: {
+                id: { type: Type.STRING },
+                title: { type: Type.STRING },
+                description: { type: Type.STRING },
+                tool: { type: Type.STRING },
+                dependsOn: { type: Type.ARRAY, items: { type: Type.STRING } },
               },
             },
           },
         },
-      }),
-    );
+      },
+    });
 
-    const plan = parseGeminiJson(response.text, {
+    const plan = parseGeminiJson(text, {
       title: objective.trim().slice(0, 80),
       objective: objective.trim(),
       reasoningSummary: '',
@@ -460,23 +493,21 @@ app.post('/api/gemini/plan/execute-step', optionalAuth, async (req, res) => {
         : 'None yet.';
 
     const useWeb = /search|research|web|market|verify/i.test(`${task.tool || ''} ${task.title} ${task.description}`);
+    const stepLang = detectPromptLanguage(`${objective || ''} ${task.title}`);
     const webBundle = useWeb
-      ? await performLiveWebSearch(`${objective || ''} ${task.title}`, language || 'en')
+      ? await performLiveWebSearch(`${objective || ''} ${task.title}`, stepLang)
       : null;
 
-    const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      ai.models.generateContent({
-        model: m,
-        contents: `Overall Objective: ${objective || ''}\nPrior Completed Steps:\n${priorContext}\n${webBundle?.contextText ? `\nLive Web Search Context:\n${webBundle.contextText}\n` : ''}\nExecute Current Task:\nTitle: ${task.title}\nInstructions: ${task.description}`,
-        config: {
-          systemInstruction: `You are executing an approved step in LUNA Planning Mode. Produce concrete, verifiable deliverables in clear Markdown. Respond in language "${language || 'en'}".`,
-          ...buildThinkingConfig(m, 'LOW'),
-        },
-      }),
-    );
+    const { text } = await generateUnifiedText({
+      primaryModel: getDefaultInternalModel(),
+      contents: `Overall Objective: ${objective || ''}\nPrior Completed Steps:\n${priorContext}\n${webBundle?.contextText ? `\nLive Web Search Context:\n${webBundle.contextText}\n` : ''}\nExecute Current Task:\nTitle: ${task.title}\nInstructions: ${task.description}`,
+      systemInstruction:
+        'You are executing an approved step in LUNA Planning Mode. Produce concrete, verifiable deliverables in clear Markdown. Automatically respond in the exact same language as the overall objective and task instructions.',
+      thinkingLevel: 'LOW',
+    });
 
     res.json({
-      output: (response.text || '').trim(),
+      output: text,
       citations: webBundle?.sources || [],
     });
   } catch (err) {
@@ -507,43 +538,39 @@ app.post('/api/gemini/coding', optionalAuth, async (req, res) => {
           .join('\n\n')
       : 'Empty workspace.';
 
-    const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      ai.models.generateContent({
-        model: m,
-        contents: `Project: ${projectName || 'LUNA Workspace'}\nMode: ${actionMode || 'build'}\nUser Request: ${prompt.trim()}\n\nCurrent Files:\n${projectContext}`,
-        config: {
-          systemInstruction:
-            'You are LUNA Coding Agent (Codex-style autonomous software engineer). Inspect the project files, create a clear development plan, and generate complete, production-ready code changes. Include runnable JavaScript test/entry files when helpful.',
-          ...buildThinkingConfig(m, 'LOW'),
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            required: ['plan', 'summary', 'fileChanges'],
-            properties: {
-              plan: { type: Type.ARRAY, items: { type: Type.STRING } },
-              summary: { type: Type.STRING },
-              gitCommitMessage: { type: Type.STRING },
-              entryPreviewPath: { type: Type.STRING },
-              fileChanges: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    path: { type: Type.STRING },
-                    language: { type: Type.STRING },
-                    action: { type: Type.STRING },
-                    explanation: { type: Type.STRING },
-                    content: { type: Type.STRING },
-                  },
-                },
+    const { text } = await generateUnifiedText({
+      primaryModel: getDefaultInternalModel(),
+      contents: `Project: ${projectName || 'LUNA Workspace'}\nMode: ${actionMode || 'build'}\nUser Request: ${prompt.trim()}\n\nCurrent Files:\n${projectContext}`,
+      systemInstruction:
+        'You are LUNA Coding Agent (Codex-style autonomous software engineer). Inspect the project files, create a clear development plan, and generate complete, production-ready code changes. Include runnable JavaScript test/entry files when helpful. Write the plan, summary, and explanations in the exact same language as the user prompt.',
+      thinkingLevel: 'LOW',
+      jsonMode: true,
+      responseSchema: {
+        type: Type.OBJECT,
+        required: ['plan', 'summary', 'fileChanges'],
+        properties: {
+          plan: { type: Type.ARRAY, items: { type: Type.STRING } },
+          summary: { type: Type.STRING },
+          gitCommitMessage: { type: Type.STRING },
+          entryPreviewPath: { type: Type.STRING },
+          fileChanges: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                path: { type: Type.STRING },
+                language: { type: Type.STRING },
+                action: { type: Type.STRING },
+                explanation: { type: Type.STRING },
+                content: { type: Type.STRING },
               },
             },
           },
         },
-      }),
-    );
+      },
+    });
 
-    const parsed = parseGeminiJson(response.text, {
+    const parsed = parseGeminiJson(text, {
       plan: [],
       summary: 'No changes generated.',
       fileChanges: [],
@@ -601,7 +628,7 @@ app.post('/api/websites/generate', optionalAuth, async (req, res) => {
     const shouldSearch = useWebSearch !== false;
     const [searchBundle, webImages] = await Promise.all([
       shouldSearch
-        ? performLiveWebSearch(`${brandName || ''} ${prompt}`, language || 'auto')
+        ? performLiveWebSearch(`${brandName || ''} ${prompt}`, detectPromptLanguage(prompt))
         : Promise.resolve({ searchQuery: '', items: [], sources: [], contextText: '' }),
       shouldSearch
         ? searchWebImages(`${brandName || ''} ${prompt}`, 5).catch(() => [])
@@ -635,43 +662,39 @@ Return valid JSON matching the schema with:
   6. "app.js" (interactive mobile nav toggle, active nav link highlight, service/pricing toggle or filter, and contact form submit handler without window.alert)
 CRITICAL RULES:
 - Every HTML page MUST reference relative assets: <link rel="stylesheet" href="styles.css" /> and <script src="app.js" defer></script>, and link between pages with relative hrefs ("index.html", "about.html", "services.html", "contact.html").
-- Language: ${language && language !== 'auto' ? language : 'match prompt language (default English)'}.`;
+- Language: automatically match the exact language of the user's Website Brief/prompt across all page copy, headings, navigation, and metadata (set HTML dir="rtl" when Arabic/RTL is used).`;
 
     const userPrompt = `Build a full ${siteType || 'Business'} website.\nBrand Name: ${brandName?.trim() || 'Choose an authentic brand name'}\nDesired .com Domain: ${cleanDomain || 'Suggest a clean .com domain'}\nWebsite Brief: ${prompt.trim()}${imageContext}${factContext}`;
 
-    const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      ai.models.generateContent({
-        model: m,
-        contents: userPrompt,
-        config: {
-          systemInstruction,
-          ...buildThinkingConfig(m, 'LOW'),
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            required: ['title', 'description', 'suggestedSlug', 'suggestedDomain', 'files'],
-            properties: {
-              title: { type: Type.STRING },
-              description: { type: Type.STRING },
-              suggestedSlug: { type: Type.STRING },
-              suggestedDomain: { type: Type.STRING },
-              files: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  required: ['path', 'language', 'content'],
-                  properties: {
-                    path: { type: Type.STRING },
-                    language: { type: Type.STRING },
-                    content: { type: Type.STRING },
-                  },
-                },
+    const { text } = await generateUnifiedText({
+      primaryModel: getDefaultInternalModel(),
+      contents: userPrompt,
+      systemInstruction,
+      thinkingLevel: 'LOW',
+      jsonMode: true,
+      responseSchema: {
+        type: Type.OBJECT,
+        required: ['title', 'description', 'suggestedSlug', 'suggestedDomain', 'files'],
+        properties: {
+          title: { type: Type.STRING },
+          description: { type: Type.STRING },
+          suggestedSlug: { type: Type.STRING },
+          suggestedDomain: { type: Type.STRING },
+          files: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              required: ['path', 'language', 'content'],
+              properties: {
+                path: { type: Type.STRING },
+                language: { type: Type.STRING },
+                content: { type: Type.STRING },
               },
             },
           },
         },
-      }),
-    );
+      },
+    });
 
     const parsed = parseGeminiJson<{
       title?: string;
@@ -679,7 +702,7 @@ CRITICAL RULES:
       suggestedSlug?: string;
       suggestedDomain?: string;
       files?: HostedSiteFile[];
-    }>(response.text, {});
+    }>(text, {});
 
     const title = (parsed.title || brandName || 'LUNA Web Studio Site').trim().slice(0, 140);
     const domain = isValidDomainName(cleanDomain)
@@ -884,9 +907,10 @@ async function generateResearchedDocumentSpec({
   useWebSearch?: boolean;
 }): Promise<{ document: DocumentSpec; sources: Array<{ title: string; uri: string }>; searchQuery: string }> {
   const sectionTarget = Math.min(10, Math.max(4, Math.round((pageTarget || 6) * 0.75)));
+  const detectedLang = detectPromptLanguage(prompt);
   const [searchBundle, webImages] = await Promise.all([
     useWebSearch
-      ? performLiveWebSearch(prompt, language || 'auto')
+      ? performLiveWebSearch(prompt, detectedLang)
       : Promise.resolve({ searchQuery: '', items: [], sources: [], contextText: '' }),
     useWebSearch && format === 'pdf'
       ? searchWebImages(prompt, 5).catch(() => [])
@@ -898,77 +922,69 @@ async function generateResearchedDocumentSpec({
     : '';
   const extraContext = contextText ? `\n\nAdditional Reference Context:\n${contextText.slice(0, 12000)}` : '';
 
-  const userPrompt = `Topic: ${prompt.trim()}\nTarget sections: ${sectionTarget}\nFormat: ${format}\nLanguage: ${language || 'auto'}${researchBlock}${extraContext}`;
+  const userPrompt = `Topic: ${prompt.trim()}\nTarget sections: ${sectionTarget}\nFormat: ${format}${researchBlock}${extraContext}`;
 
-  const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-    ai.models.generateContent({
-      model: m,
-      contents: userPrompt,
-      config: {
-        systemInstruction:
-          'You are LUNA Document Studio. Author a factual, publication-ready document grounded in the provided live web research findings. You MUST populate title, subtitle, docType, executiveSummary, and at least 4 rich sections (each with heading, 2+ sentence body, and 3-5 informative bullets; add a table or numeric chart series when helpful).',
-        ...buildThinkingConfig(m, 'MINIMAL'),
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          required: ['title', 'subtitle', 'docType', 'executiveSummary', 'sections'],
-          properties: {
-            title: { type: Type.STRING },
-            subtitle: { type: Type.STRING },
-            docType: { type: Type.STRING },
-            executiveSummary: { type: Type.STRING },
-            sections: {
-              type: Type.ARRAY,
-              items: {
+  const { text } = await generateUnifiedText({
+    primaryModel: getDefaultInternalModel(),
+    contents: userPrompt,
+    systemInstruction:
+      'You are LUNA Document Studio. Author a factual, publication-ready document grounded in the provided live web research findings. Automatically write the entire document (title, subtitle, docType, executiveSummary, headings, body, bullets, tables, and chart labels) in the exact same language as the Topic prompt. You MUST populate title, subtitle, docType, executiveSummary, and at least 4 rich sections (each with heading, 2+ sentence body, and 3-5 informative bullets; add a table or numeric chart series when helpful).',
+    thinkingLevel: 'MINIMAL',
+    jsonMode: true,
+    responseSchema: {
+      type: Type.OBJECT,
+      required: ['title', 'subtitle', 'docType', 'executiveSummary', 'sections'],
+      properties: {
+        title: { type: Type.STRING },
+        subtitle: { type: Type.STRING },
+        docType: { type: Type.STRING },
+        executiveSummary: { type: Type.STRING },
+        sections: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            required: ['heading', 'body', 'bullets'],
+            properties: {
+              heading: { type: Type.STRING },
+              body: { type: Type.STRING },
+              bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+              table: {
                 type: Type.OBJECT,
-                required: ['heading', 'body', 'bullets'],
                 properties: {
-                  heading: { type: Type.STRING },
-                  body: { type: Type.STRING },
-                  bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  table: {
-                    type: Type.OBJECT,
-                    properties: {
-                      headers: { type: Type.ARRAY, items: { type: Type.STRING } },
-                      rows: { type: Type.ARRAY, items: { type: Type.ARRAY, items: { type: Type.STRING } } },
-                    },
-                  },
-                  chart: {
-                    type: Type.OBJECT,
-                    properties: {
-                      title: { type: Type.STRING },
-                      labels: { type: Type.ARRAY, items: { type: Type.STRING } },
-                      values: { type: Type.ARRAY, items: { type: Type.NUMBER } },
-                      unit: { type: Type.STRING },
-                    },
-                  },
+                  headers: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  rows: { type: Type.ARRAY, items: { type: Type.ARRAY, items: { type: Type.STRING } } },
+                },
+              },
+              chart: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  labels: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  values: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+                  unit: { type: Type.STRING },
                 },
               },
             },
           },
         },
       },
-    }),
-  );
+    },
+  });
 
-  let docSpec = parseGeminiJson<DocumentSpec>(response.text, {
+  let docSpec = parseGeminiJson<DocumentSpec>(text, {
     title: prompt.trim().slice(0, 80),
     sections: [],
   });
 
   // Safety retry without rigid nested schema if model returned 0 sections
   if (!Array.isArray(docSpec.sections) || docSpec.sections.length === 0) {
-    const { result: retryRes } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      ai.models.generateContent({
-        model: m,
-        contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, docType, executiveSummary, sections (array of ${sectionTarget} objects each having heading, body, bullets array).`,
-        config: {
-          responseMimeType: 'application/json',
-          ...buildThinkingConfig(m, 'MINIMAL'),
-        },
-      }),
-    );
-    const retried = parseGeminiJson<DocumentSpec>(retryRes.text, docSpec);
+    const { text: retryText } = await generateUnifiedText({
+      primaryModel: getDefaultInternalModel(),
+      contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, docType, executiveSummary, sections (array of ${sectionTarget} objects each having heading, body, bullets array).`,
+      thinkingLevel: 'MINIMAL',
+      jsonMode: true,
+    });
+    const retried = parseGeminiJson<DocumentSpec>(retryText, docSpec);
     if (Array.isArray(retried.sections) && retried.sections.length > 0) {
       docSpec = retried;
     }
@@ -999,7 +1015,7 @@ async function generateResearchedDocumentSpec({
     }
   }
 
-  docSpec.language = language || 'en';
+  docSpec.language = /[\u0600-\u06FF]/.test(`${docSpec.title || ''} ${prompt}`) ? 'ar' : 'en';
   docSpec = appendSourcesToDocument(docSpec, searchBundle.sources, docSpec.language);
 
   return {
@@ -1029,8 +1045,9 @@ async function generateResearchedPresentationSpec({
   useWebSearch?: boolean;
 }): Promise<{ presentation: PresentationSpec; sources: Array<{ title: string; uri: string }>; searchQuery: string }> {
   const count = Math.min(18, Math.max(4, Number(slideCount || 7)));
+  const detectedLang = detectPromptLanguage(topic);
   const searchBundle = useWebSearch
-    ? await performLiveWebSearch(topic, language || 'auto')
+    ? await performLiveWebSearch(topic, detectedLang)
     : { searchQuery: '', items: [], sources: [], contextText: '' };
 
   const researchBlock = searchBundle.contextText
@@ -1038,89 +1055,81 @@ async function generateResearchedPresentationSpec({
     : '';
   const extraContext = contextText ? `\n\nAdditional Reference Context:\n${contextText.slice(0, 12000)}` : '';
 
-  const userPrompt = `Topic: ${topic.trim()}\nAudience: ${audience || 'General & Executive Audience'}\nObjective: ${objective || 'Inform, align, and inspire action'}\nSlide Count: ${count}\nTheme: ${theme || 'modern'}\nLanguage: ${language || 'auto'}${researchBlock}${extraContext}`;
+  const userPrompt = `Topic: ${topic.trim()}\nAudience: ${audience || 'General & Executive Audience'}\nObjective: ${objective || 'Inform, align, and inspire action'}\nSlide Count: ${count}\nTheme: ${theme || 'modern'}${researchBlock}${extraContext}`;
 
-  const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-    ai.models.generateContent({
-      model: m,
-      contents: userPrompt,
-      config: {
-        systemInstruction:
-          'You are LUNA Presentation Studio. Plan a visually diverse, factual, executive-grade slide deck grounded in the provided live web research findings. You MUST populate title, subtitle, audience, objective, and the requested slides array using varied layouts (cover, agenda, two-column, comparison, timeline, chart-data, metrics, conclusion) with crisp bullets and speakerNotes on every slide.',
-        ...buildThinkingConfig(m, 'MINIMAL'),
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          required: ['title', 'subtitle', 'audience', 'objective', 'slides'],
-          properties: {
-            title: { type: Type.STRING },
-            subtitle: { type: Type.STRING },
-            audience: { type: Type.STRING },
-            objective: { type: Type.STRING },
-            slides: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                required: ['id', 'layout', 'title', 'bullets', 'speakerNotes'],
-                properties: {
-                  id: { type: Type.STRING },
-                  layout: { type: Type.STRING },
-                  title: { type: Type.STRING },
-                  subtitle: { type: Type.STRING },
-                  bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  leftTitle: { type: Type.STRING },
-                  leftPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  rightTitle: { type: Type.STRING },
-                  rightPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  metrics: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        label: { type: Type.STRING },
-                        value: { type: Type.STRING },
-                        note: { type: Type.STRING },
-                      },
-                    },
+  const { text } = await generateUnifiedText({
+    primaryModel: getDefaultInternalModel(),
+    contents: userPrompt,
+    systemInstruction:
+      'You are LUNA Presentation Studio. Plan a visually diverse, factual, executive-grade slide deck grounded in the provided live web research findings. Automatically write all slide titles, subtitles, bullets, metrics, and speakerNotes in the exact same language as the Topic prompt. You MUST populate title, subtitle, audience, objective, and the requested slides array using varied layouts (cover, agenda, two-column, comparison, timeline, chart-data, metrics, conclusion) with crisp bullets and speakerNotes on every slide.',
+    thinkingLevel: 'MINIMAL',
+    jsonMode: true,
+    responseSchema: {
+      type: Type.OBJECT,
+      required: ['title', 'subtitle', 'audience', 'objective', 'slides'],
+      properties: {
+        title: { type: Type.STRING },
+        subtitle: { type: Type.STRING },
+        audience: { type: Type.STRING },
+        objective: { type: Type.STRING },
+        slides: {
+          type: Type.ARRAY,
+          items: {
+            type: Type.OBJECT,
+            required: ['id', 'layout', 'title', 'bullets', 'speakerNotes'],
+            properties: {
+              id: { type: Type.STRING },
+              layout: { type: Type.STRING },
+              title: { type: Type.STRING },
+              subtitle: { type: Type.STRING },
+              bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+              leftTitle: { type: Type.STRING },
+              leftPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+              rightTitle: { type: Type.STRING },
+              rightPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+              metrics: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    label: { type: Type.STRING },
+                    value: { type: Type.STRING },
+                    note: { type: Type.STRING },
                   },
-                  chart: {
-                    type: Type.OBJECT,
-                    properties: {
-                      title: { type: Type.STRING },
-                      type: { type: Type.STRING },
-                      labels: { type: Type.ARRAY, items: { type: Type.STRING } },
-                      values: { type: Type.ARRAY, items: { type: Type.NUMBER } },
-                    },
-                  },
-                  visualNote: { type: Type.STRING },
-                  speakerNotes: { type: Type.STRING },
                 },
               },
+              chart: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  type: { type: Type.STRING },
+                  labels: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  values: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+                },
+              },
+              visualNote: { type: Type.STRING },
+              speakerNotes: { type: Type.STRING },
             },
           },
         },
       },
-    }),
-  );
+    },
+  });
 
-  let deck = parseGeminiJson<PresentationSpec>(response.text, {
+  let deck = parseGeminiJson<PresentationSpec>(text, {
     title: topic.trim().slice(0, 80),
     theme: theme || 'modern',
     slides: [],
   });
 
   if (!Array.isArray(deck.slides) || deck.slides.length === 0) {
-    const { result: retryRes } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      ai.models.generateContent({
-        model: m,
-        contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, audience, objective, slides (array of ${count} objects each having id, layout, title, bullets array, speakerNotes).`,
-        config: {
-          responseMimeType: 'application/json',
-          ...buildThinkingConfig(m, 'MINIMAL'),
-        },
-      }),
-    );
-    const retried = parseGeminiJson<PresentationSpec>(retryRes.text, deck);
+    const { text: retryText } = await generateUnifiedText({
+      primaryModel: getDefaultInternalModel(),
+      contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, audience, objective, slides (array of ${count} objects each having id, layout, title, bullets array, speakerNotes).`,
+      thinkingLevel: 'MINIMAL',
+      jsonMode: true,
+    });
+    const retried = parseGeminiJson<PresentationSpec>(retryText, deck);
     if (Array.isArray(retried.slides) && retried.slides.length > 0) {
       deck = retried;
     }
@@ -1140,7 +1149,7 @@ async function generateResearchedPresentationSpec({
   }
 
   deck.theme = theme || 'modern';
-  deck.language = language || 'en';
+  deck.language = /[\u0600-\u06FF]/.test(`${deck.title || ''} ${topic}`) ? 'ar' : 'en';
   deck = appendSourcesToPresentation(deck, searchBundle.sources, deck.language);
 
   return {
@@ -1168,56 +1177,52 @@ app.post('/api/documents/plan', optionalAuth, async (req, res) => {
 
     if (format === 'xlsx') {
       const searchBundle = useWebSearch
-        ? await performLiveWebSearch(prompt.trim(), language || 'auto')
+        ? await performLiveWebSearch(prompt.trim(), detectPromptLanguage(prompt))
         : { searchQuery: '', items: [], sources: [], contextText: '' };
 
       const researchNote = searchBundle.contextText
         ? `\n\nLive Web Research Reference Data:\n${searchBundle.contextText}`
         : '';
 
-      const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-        ai.models.generateContent({
-          model: m,
-          contents: `Create a comprehensive, realistic multi-sheet Excel spreadsheet specification for: ${prompt.trim()}. Language: ${language || 'en'}.${researchNote}`,
-          config: {
-            systemInstruction:
-              'Generate structured multi-sheet tabular data with realistic numerical rows grounded in the provided web context and suitable for Excel SUM and AVERAGE formulas. You MUST populate title and sheets.',
-            ...buildThinkingConfig(m, 'MINIMAL'),
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              required: ['title', 'sheets'],
-              properties: {
-                title: { type: Type.STRING },
-                sheets: {
-                  type: Type.ARRAY,
-                  items: {
-                    type: Type.OBJECT,
-                    required: ['name', 'columns', 'rows'],
-                    properties: {
-                      name: { type: Type.STRING },
-                      columns: { type: Type.ARRAY, items: { type: Type.STRING } },
-                      rows: {
-                        type: Type.ARRAY,
-                        items: {
-                          type: Type.ARRAY,
-                          items: { type: Type.STRING },
-                        },
-                      },
-                      summaryFormulaLabel: { type: Type.STRING },
+      const { text } = await generateUnifiedText({
+        primaryModel: getDefaultInternalModel(),
+        contents: `Create a comprehensive, realistic multi-sheet Excel spreadsheet specification for: ${prompt.trim()}.${researchNote}`,
+        systemInstruction:
+          'Generate structured multi-sheet tabular data with realistic numerical rows grounded in the provided web context and suitable for Excel SUM and AVERAGE formulas. Write titles, sheet names, column headers, text cells, and summary labels in the exact same language as the user prompt. You MUST populate title and sheets.',
+        thinkingLevel: 'MINIMAL',
+        jsonMode: true,
+        responseSchema: {
+          type: Type.OBJECT,
+          required: ['title', 'sheets'],
+          properties: {
+            title: { type: Type.STRING },
+            sheets: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                required: ['name', 'columns', 'rows'],
+                properties: {
+                  name: { type: Type.STRING },
+                  columns: { type: Type.ARRAY, items: { type: Type.STRING } },
+                  rows: {
+                    type: Type.ARRAY,
+                    items: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
                     },
                   },
+                  summaryFormulaLabel: { type: Type.STRING },
                 },
               },
             },
           },
-        }),
-      );
+        },
+      });
 
       const rawSheet = parseGeminiJson<{
         title?: string;
         sheets?: Array<{ name: string; columns: string[]; rows: string[][]; summaryFormulaLabel?: string }>;
-      }>(response.text, { title: 'LUNA Workbook', sheets: [] });
+      }>(text, { title: 'LUNA Workbook', sheets: [] });
       const normalized: SpreadsheetSpec = {
         title: rawSheet.title || 'LUNA Workbook',
         sheets: (rawSheet.sheets || []).map((s) => ({
@@ -1678,19 +1683,20 @@ app.post('/api/files/analyze', optionalAuth, async (req, res) => {
 
     parts.push({ text: taskPrompt });
 
-    const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      ai.models.generateContent({
-        model: m,
-        contents: { parts },
-        config: {
-          systemInstruction: `You are LUNA File Analysis Engine. Language: ${language || 'auto'}. Preserve original document context and clearly distinguish directly extracted facts from external background context.`,
-          ...buildThinkingConfig(m, 'LOW'),
-        },
-      }),
-    );
+    const hasPdf = files
+      .slice(0, 4)
+      .some((f) => f.mimeType === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'));
+
+    const { text } = await generateUnifiedText({
+      primaryModel: hasPdf ? 'gemini-3.1-flash-lite' : getDefaultInternalModel(),
+      contents: { parts },
+      systemInstruction:
+        'You are LUNA File Analysis Engine. Automatically answer in the exact same language as the user\'s question (or in the uploaded document\'s primary language if no specific question is provided), ignoring UI settings. Preserve original document context and clearly distinguish directly extracted facts from external background context.',
+      thinkingLevel: 'LOW',
+    });
 
     res.json({
-      analysis: (response.text || '').trim(),
+      analysis: text,
       extractedPreviews,
     });
   } catch (err) {
@@ -1711,14 +1717,12 @@ app.post('/api/gemini/image', optionalAuth, async (req, res) => {
     };
 
     if (mode === 'enhance') {
-      const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-        ai.models.generateContent({
-          model: m,
-          contents: `Enhance this image generation prompt with vivid lighting, composition, lens/material detail, and atmosphere. Return only the enhanced prompt:\n\n${prompt || ''}`,
-          config: buildThinkingConfig(m, 'MINIMAL'),
-        }),
-      );
-      res.json({ enhancedPrompt: (response.text || '').trim() });
+      const { text } = await generateUnifiedText({
+        primaryModel: getDefaultInternalModel(),
+        contents: `Enhance this image generation prompt with vivid lighting, composition, lens/material detail, and atmosphere. Return only the enhanced prompt:\n\n${prompt || ''}`,
+        thinkingLevel: 'MINIMAL',
+      });
+      res.json({ enhancedPrompt: text });
       return;
     }
 
@@ -1727,19 +1731,17 @@ app.post('/api/gemini/image', optionalAuth, async (req, res) => {
         res.status(400).json({ error: 'Image upload is required for analysis.' });
         return;
       }
-      const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-        ai.models.generateContent({
-          model: m,
-          contents: {
-            parts: [
-              { inlineData: { data: imageBase64, mimeType: mimeType || 'image/png' } },
-              { text: prompt || 'Describe this image in detail, including composition, subjects, text, and style.' },
-            ],
-          },
-          config: buildThinkingConfig(m, 'LOW'),
-        }),
-      );
-      res.json({ analysis: (response.text || '').trim() });
+      const { text } = await generateUnifiedText({
+        primaryModel: getDefaultInternalModel(),
+        contents: {
+          parts: [
+            { inlineData: { data: imageBase64, mimeType: mimeType || 'image/png' } },
+            { text: prompt || 'Describe this image in detail, including composition, subjects, text, and style.' },
+          ],
+        },
+        thinkingLevel: 'LOW',
+      });
+      res.json({ analysis: text });
       return;
     }
 
@@ -1751,14 +1753,11 @@ app.post('/api/gemini/image', optionalAuth, async (req, res) => {
         '3:4': '0 0 720 960',
       };
       const viewBox = ratioMap[aspectRatio || '1:1'] || '0 0 800 800';
-      const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-        ai.models.generateContent({
-          model: m,
-          contents: `Create a high-craft, layered, editorial-grade SVG illustration for: "${prompt || 'Abstract geometric moon landscape'}". Use viewBox="${viewBox}". Include clean gradients, rich geometric layers, and balanced composition. Return ONLY valid raw <svg ...>...</svg> markup with no markdown fences.`,
-          config: buildThinkingConfig(m, 'MINIMAL'),
-        }),
-      );
-      const raw = (response.text || '').trim();
+      const { text: raw } = await generateUnifiedText({
+        primaryModel: getDefaultInternalModel(),
+        contents: `Create a high-craft, layered, editorial-grade SVG illustration for: "${prompt || 'Abstract geometric moon landscape'}". Use viewBox="${viewBox}". Include clean gradients, rich geometric layers, and balanced composition. Return ONLY valid raw <svg ...>...</svg> markup with no markdown fences.`,
+        thinkingLevel: 'MINIMAL',
+      });
       const svgMatch = raw.match(/<svg[\s\S]*<\/svg>/i);
       if (!svgMatch) {
         res.status(500).json({ error: 'Model did not return valid SVG markup.' });
@@ -1773,36 +1772,64 @@ app.post('/api/gemini/image', optionalAuth, async (req, res) => {
       return;
     }
 
-    // Raster image generation via gemini-3.1-flash-lite-image (honest error propagation if free-tier key)
-    const parts: Array<Record<string, unknown>> = [];
-    if (imageBase64) {
-      parts.push({ inlineData: { data: imageBase64, mimeType: mimeType || 'image/png' } });
-    }
-    parts.push({ text: prompt || 'Minimalist architectural interior' });
+    // Raster image generation: rotate across Gemini keys, then fall back across usable OpenAI DALL-E 3 keys
+    const openAiKeys = getUsableOpenAiKeys(getOpenAiApiKeys());
+    const hasGemini = hasUsableGeminiKey();
+    let lastErr: unknown;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite-image',
-      contents: { parts },
-      config: {
-        imageConfig: {
-          aspectRatio: aspectRatio || '1:1',
-        },
-      },
-    });
+    if (hasGemini) {
+      try {
+        const parts: Array<Record<string, unknown>> = [];
+        if (imageBase64) {
+          parts.push({ inlineData: { data: imageBase64, mimeType: mimeType || 'image/png' } });
+        }
+        parts.push({ text: prompt || 'Minimalist architectural interior' });
 
-    const images: string[] = [];
-    for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-      if (part.inlineData?.data) {
-        const mime = part.inlineData.mimeType || 'image/png';
-        images.push(`data:${mime};base64,${part.inlineData.data}`);
+        const response = await runWithGeminiKeyRotation((client) =>
+          client.models.generateContent({
+            model: 'gemini-3.1-flash-lite-image',
+            contents: { parts },
+            config: {
+              imageConfig: {
+                aspectRatio: aspectRatio || '1:1',
+              },
+            },
+          }),
+        );
+
+        const images: string[] = [];
+        for (const part of response.candidates?.[0]?.content?.parts ?? []) {
+          if (part.inlineData?.data) {
+            const mime = part.inlineData.mimeType || 'image/png';
+            images.push(`data:${mime};base64,${part.inlineData.data}`);
+          }
+        }
+        if (images.length > 0) {
+          res.json({ images, modelUsed: 'LUNA Image Studio' });
+          return;
+        }
+      } catch (err) {
+        lastErr = err;
+        if (openAiKeys.length === 0) throw err;
       }
     }
 
-    if (images.length === 0) {
-      res.status(500).json({ error: 'No image data was returned by the model.' });
-      return;
+    for (const openAiKey of openAiKeys) {
+      try {
+        const imageUrl = await callOpenAiImageGeneration({
+          apiKey: openAiKey,
+          prompt: prompt || 'Minimalist architectural interior',
+          aspectRatio,
+        });
+        res.json({ images: [imageUrl], modelUsed: 'LUNA Image Studio (DALL-E 3)' });
+        return;
+      } catch (openAiErr) {
+        lastErr = openAiErr;
+      }
     }
-    res.json({ images, modelUsed: 'LUNA Image Studio' });
+
+    if (lastErr) throw lastErr;
+    res.status(500).json({ error: 'No image data was returned by the model.' });
   } catch (err) {
     const formatted = formatGeminiError(err);
     const requiresPaidKey = formatted.status === 403 || formatted.status === 429;
@@ -1815,7 +1842,7 @@ app.post('/api/gemini/image', optionalAuth, async (req, res) => {
   }
 });
 
-// Audio Transcription (gemini-3.5-transcribe)
+// Audio Transcription (Whisper-1 / gemini-3.5-transcribe)
 app.post('/api/gemini/audio/transcribe', optionalAuth, async (req, res) => {
   try {
     const { audioBase64, mimeType, language } = req.body as {
@@ -1827,20 +1854,40 @@ app.post('/api/gemini/audio/transcribe', optionalAuth, async (req, res) => {
       res.status(400).json({ error: 'Audio data is required.' });
       return;
     }
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.5-transcribe',
-      contents: {
-        parts: [
-          { inlineData: { mimeType: mimeType || 'audio/webm', data: audioBase64 } },
-          {
-            text:
-              language && language !== 'auto'
-                ? `Transcribe this audio accurately in its spoken language (hint: ${language}). Return only the transcript.`
-                : 'Transcribe this audio accurately in its spoken language. Return only the transcript.',
-          },
-        ],
-      },
-    });
+
+    const openAiKeys = getUsableOpenAiKeys(getOpenAiApiKeys());
+    const hasGemini = hasUsableGeminiKey();
+    let lastOpenAiErr: unknown;
+
+    for (const openAiKey of openAiKeys) {
+      try {
+        const transcript = await callOpenAiTranscribe({
+          apiKey: openAiKey,
+          audioBase64,
+          mimeType,
+        });
+        res.json({ transcript });
+        return;
+      } catch (openAiErr) {
+        lastOpenAiErr = openAiErr;
+      }
+    }
+
+    if (!hasGemini && lastOpenAiErr) throw lastOpenAiErr;
+
+    const response = await runWithGeminiKeyRotation((client) =>
+      client.models.generateContent({
+        model: 'gemini-3.5-transcribe',
+        contents: {
+          parts: [
+            { inlineData: { mimeType: mimeType || 'audio/webm', data: audioBase64 } },
+            {
+              text: 'Transcribe this audio accurately in its spoken language. Return only the transcript.',
+            },
+          ],
+        },
+      }),
+    );
     res.json({ transcript: (response.text || '').trim() });
   } catch (err) {
     const formatted = formatGeminiError(err);
@@ -1848,7 +1895,7 @@ app.post('/api/gemini/audio/transcribe', optionalAuth, async (req, res) => {
   }
 });
 
-// Text-to-Speech (gemini-3.8-flash-lite-tts)
+// Text-to-Speech (OpenAI tts-1 / gemini-3.8-flash-lite-tts)
 app.post('/api/gemini/audio/tts', optionalAuth, async (req, res) => {
   try {
     const { text, voiceName, style } = req.body as {
@@ -1863,30 +1910,55 @@ app.post('/api/gemini/audio/tts', optionalAuth, async (req, res) => {
     const allowedVoices = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'];
     const safeVoice = allowedVoices.includes(voiceName || '') ? voiceName! : 'Kore';
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: text.slice(0, 4000),
-              speechMetadata: {
-                style: style || 'Clear, warm, articulate assistant',
+    const openAiKeys = getUsableOpenAiKeys(getOpenAiApiKeys());
+    const hasGemini = hasUsableGeminiKey();
+    let lastOpenAiErr: unknown;
+
+    for (const openAiKey of openAiKeys) {
+      try {
+        const { base64Audio, mimeType } = await callOpenAiTts({
+          apiKey: openAiKey,
+          text,
+          voiceName: safeVoice,
+        });
+        res.json({
+          audioDataUrl: `data:${mimeType};base64,${base64Audio}`,
+          voiceName: safeVoice,
+        });
+        return;
+      } catch (openAiErr) {
+        lastOpenAiErr = openAiErr;
+      }
+    }
+
+    if (!hasGemini && lastOpenAiErr) throw lastOpenAiErr;
+
+    const response = await runWithGeminiKeyRotation((client) =>
+      client.models.generateContent({
+        model: 'gemini-3.8-flash-lite-tts',
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: text.slice(0, 4000),
+                speechMetadata: {
+                  style: style || 'Clear, warm, articulate assistant',
+                },
               },
+            ],
+          },
+        ],
+        config: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName: safeVoice },
             },
-          ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: safeVoice },
           },
         },
-      },
-    });
+      }),
+    );
 
     const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
     if (!base64Audio) {
@@ -1909,7 +1981,8 @@ app.get('/api/admin/overview', requireAdmin, (req: AuthenticatedRequest, res) =>
     adminEmail: req.user?.email,
     uptimeSeconds: Math.floor(process.uptime()),
     nodeVersion: process.version,
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    geminiConfigured: hasUsableGeminiKey(),
+    openaiConfigured: hasUsableOpenAiKey(),
     supportedModels: SUPPORTED_MODELS,
     rateLimitPerMinute: 90,
     sandboxTimeoutMs: 1500,
@@ -1935,10 +2008,16 @@ async function startServer() {
     next();
   });
 
+  const httpServer = http.createServer(app);
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: { server: httpServer },
+        hmr: process.env.DISABLE_HMR === 'true' ? false : { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -1950,7 +2029,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`LUNA AI server listening on http://0.0.0.0:${PORT}`);
   });
 }

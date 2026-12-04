@@ -77,6 +77,74 @@ const AdminDashboard = lazy(() =>
 );
 
 const ADMIN_EMAIL = 'nity.sama@gmail.com';
+const GUEST_CONVS_STORAGE_KEY = 'luna_guest_conversations_v1';
+const GUEST_MSGS_STORAGE_KEY = 'luna_guest_messages_v1';
+
+function loadStoredGuestConversations(): Conversation[] {
+  try {
+    const raw = localStorage.getItem(GUEST_CONVS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as Conversation[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadStoredGuestMessages(): Record<string, ChatMessage[]> {
+  try {
+    const raw = localStorage.getItem(GUEST_MSGS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, ChatMessage[]>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function isGreetingOnlyText(text: string): boolean {
+  const normalized = text
+    .toLowerCase()
+    .replace(/[!?.،,؟\s]+/g, ' ')
+    .trim();
+  return /^(hi|hello|hey|yo|hola|bonjour|salut|good morning|good evening|how are you|مرحبا|أهلا|اهلا|السلام عليكم|هاي|هلا)$/.test(
+    normalized,
+  );
+}
+
+function cleanGeneratedTitle(raw: string, fallback: string): string {
+  const cleaned = raw
+    .split('\n')[0]
+    .replace(/^(title|subject|topic)\s*:\s*/i, '')
+    .replace(/^["'`«»#*•\-\s]+|["'`«»#*.\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 72);
+  return cleaned.length >= 2 ? cleaned : fallback;
+}
+
+function buildInitialThemeTitle(text: string, attachments: ChatAttachment[]): string {
+  const raw = (text || '').replace(/\s+/g, ' ').trim();
+  const stripped = raw
+    .replace(
+      /^(hi|hello|hey|luna|please|can you|could you|help me|i want to|i need to|مرحبا|أهلا|اهلا|السلام عليكم|ممكن|من فضلك)\s+[,،:!\-]?\s*/i,
+      '',
+    )
+    .trim();
+  const candidate = stripped.length >= 4 ? stripped : raw;
+  if (candidate) {
+    if (candidate.length <= 56) return candidate;
+    const cut = candidate.slice(0, 56);
+    const lastSpace = cut.lastIndexOf(' ');
+    return (lastSpace > 24 ? cut.slice(0, lastSpace) : cut).trim();
+  }
+  if (attachments[0]?.name) {
+    return attachments[0].name.slice(0, 56);
+  }
+  return 'New Conversation';
+}
 
 export default function App() {
   const [authReady, setAuthReady] = useState(false);
@@ -104,10 +172,18 @@ export default function App() {
 
   // Cloud + guest conversation state
   const [cloudConversations, setCloudConversations] = useState<Conversation[]>([]);
-  const [guestConversations, setGuestConversations] = useState<Conversation[]>([]);
+  const [guestConversations, setGuestConversations] = useState<Conversation[]>(
+    loadStoredGuestConversations,
+  );
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [cloudMessages, setCloudMessages] = useState<ChatMessage[]>([]);
-  const [guestMessagesMap, setGuestMessagesMap] = useState<Record<string, ChatMessage[]>>({});
+  const [guestMessagesMap, setGuestMessagesMap] = useState<Record<string, ChatMessage[]>>(
+    loadStoredGuestMessages,
+  );
+  const [streamingDraft, setStreamingDraft] = useState<{
+    conversationId: string;
+    message: ChatMessage;
+  } | null>(null);
 
   const [projects, setProjects] = useState<CodingProject[]>([]);
   const [publishedSites, setPublishedSites] = useState<PublishedSite[]>([]);
@@ -116,6 +192,8 @@ export default function App() {
 
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
+  const manuallyRenamedIdsRef = useRef<Set<string>>(new Set());
+  const autoTitledIdsRef = useRef<Set<string>>(new Set());
   const [studioDocHandoff, setStudioDocHandoff] = useState<{
     format: 'pdf' | 'docx';
     spec: DocumentSpec;
@@ -213,11 +291,30 @@ export default function App() {
     };
   }, [firebaseUser?.uid, firebaseUser?.emailVerified]);
 
+  // Persist guest conversations and messages so users can reopen any chat after refresh
+  useEffect(() => {
+    try {
+      const trimmedConvs = guestConversations.slice(0, 40);
+      localStorage.setItem(GUEST_CONVS_STORAGE_KEY, JSON.stringify(trimmedConvs));
+      const allowedIds = new Set(trimmedConvs.map((c) => c.id));
+      const trimmedMsgs: Record<string, ChatMessage[]> = {};
+      for (const [cid, msgs] of Object.entries(guestMessagesMap)) {
+        if (allowedIds.has(cid)) {
+          trimmedMsgs[cid] = msgs.slice(-100);
+        }
+      }
+      localStorage.setItem(GUEST_MSGS_STORAGE_KEY, JSON.stringify(trimmedMsgs));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [guestConversations, guestMessagesMap]);
+
   useEffect(() => {
     if (!activeConversationId || !firebaseUser || !firebaseUser.emailVerified) {
       setCloudMessages([]);
       return;
     }
+    setCloudMessages([]);
     const unsub = subscribeMessages(activeConversationId, firebaseUser.uid, setCloudMessages);
     return () => unsub();
   }, [activeConversationId, firebaseUser?.uid, firebaseUser?.emailVerified]);
@@ -229,9 +326,18 @@ export default function App() {
   );
   const activeMessages = useMemo(() => {
     if (!activeConversationId) return [];
-    if (isVerifiedCloud) return cloudMessages;
-    return guestMessagesMap[activeConversationId] || [];
-  }, [activeConversationId, isVerifiedCloud, cloudMessages, guestMessagesMap]);
+    const persisted = isVerifiedCloud
+      ? cloudMessages
+      : guestMessagesMap[activeConversationId] || [];
+    if (
+      streamingDraft &&
+      streamingDraft.conversationId === activeConversationId &&
+      !persisted.some((m) => m.id === streamingDraft.message.id)
+    ) {
+      return [...persisted, streamingDraft.message];
+    }
+    return persisted;
+  }, [activeConversationId, isVerifiedCloud, cloudMessages, guestMessagesMap, streamingDraft]);
 
   const labels = t(preferences.language);
 
@@ -272,6 +378,55 @@ export default function App() {
     }
   };
 
+  const applyConversationTitle = async (convId: string, nextTitle: string) => {
+    const clean = nextTitle.trim().slice(0, 120);
+    if (!clean || manuallyRenamedIdsRef.current.has(convId)) return;
+    if (!isVerifiedCloud) {
+      setGuestConversations((prev) =>
+        prev.map((c) => (c.id === convId ? { ...c, title: clean } : c)),
+      );
+    } else {
+      setCloudConversations((prev) =>
+        prev.map((c) => (c.id === convId ? { ...c, title: clean } : c)),
+      );
+      await updateConversationRecord(convId, { title: clean }).catch(() => {});
+    }
+  };
+
+  const maybeGenerateThematicTitle = async (convId: string, msgs: ChatMessage[]) => {
+    if (manuallyRenamedIdsRef.current.has(convId)) return;
+    const firstUserMsg = msgs.find((m) => m.role === 'user')?.content || '';
+    const shouldRefineAfterGreeting =
+      msgs.length >= 3 && msgs.length <= 4 && isGreetingOnlyText(firstUserMsg);
+    if (autoTitledIdsRef.current.has(convId) && !shouldRefineAfterGreeting) return;
+
+    const usable = msgs
+      .filter((m) => m.content && !m.content.startsWith('Error: ') && m.content !== 'Stopped.')
+      .slice(0, 4);
+    if (usable.length < 2) return;
+
+    autoTitledIdsRef.current.add(convId);
+    const transcript = usable
+      .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content.slice(0, 500)}`)
+      .join('\n\n');
+
+    try {
+      const res = await fetch('/api/gemini/utility', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ task: 'chat_title', content: transcript }),
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { result?: string };
+      if (!data.result?.trim()) return;
+      const fallback = buildInitialThemeTitle(firstUserMsg, []);
+      const themedTitle = cleanGeneratedTitle(data.result, fallback);
+      await applyConversationTitle(convId, themedTitle);
+    } catch {
+      // Keep fallback title quietly if titling fails
+    }
+  };
+
   const runChatCompletion = async (
     convId: string,
     history: ChatMessage[],
@@ -279,6 +434,7 @@ export default function App() {
     model: string,
     thinkingLevel: ThinkingDepth,
     useSearch: boolean,
+    pendingPersistence?: Promise<unknown>,
   ) => {
     setIsStreaming(true);
     const controller = new AbortController();
@@ -294,14 +450,7 @@ export default function App() {
       createdAt: Date.now(),
     };
 
-    if (!isVerifiedCloud) {
-      setGuestMessagesMap((prev) => ({
-        ...prev,
-        [convId]: [...(prev[convId] || []), placeholderAssistant],
-      }));
-    } else {
-      setCloudMessages((prev) => [...prev, placeholderAssistant]);
-    }
+    setStreamingDraft({ conversationId: convId, message: placeholderAssistant });
 
     let accumulatedText = '';
     let finalModel = model;
@@ -318,7 +467,7 @@ export default function App() {
           model,
           thinkingLevel,
           useSearch,
-          language: preferences.language,
+          language: 'auto',
           responseStyle: preferences.responseStyle,
         }),
       });
@@ -359,13 +508,11 @@ export default function App() {
           }
           if (payload.type === 'chunk') {
             accumulatedText += payload.text || '';
-            const updater = (list: ChatMessage[]) =>
-              list.map((m) => (m.id === assistantMsgId ? { ...m, content: accumulatedText } : m));
-            if (!isVerifiedCloud) {
-              setGuestMessagesMap((prev) => ({ ...prev, [convId]: updater(prev[convId] || []) }));
-            } else {
-              setCloudMessages(updater);
-            }
+            setStreamingDraft((prev) =>
+              prev && prev.conversationId === convId && prev.message.id === assistantMsgId
+                ? { ...prev, message: { ...prev.message, content: accumulatedText } }
+                : prev,
+            );
           } else if (payload.type === 'done') {
             finalModel = payload.model || model;
             finalCitations = payload.citations || [];
@@ -395,7 +542,7 @@ export default function App() {
     if (!isVerifiedCloud) {
       setGuestMessagesMap((prev) => ({
         ...prev,
-        [convId]: (prev[convId] || []).map((m) => (m.id === assistantMsgId ? finalAssistantMsg : m)),
+        [convId]: [...(prev[convId] || []), finalAssistantMsg],
       }));
       setGuestConversations((prev) =>
         prev.map((c) =>
@@ -404,16 +551,35 @@ export default function App() {
                 ...c,
                 messageCount: history.length + 1,
                 lastMessagePreview: finalAssistantMsg.content.slice(0, 120),
+                updatedAt: Date.now(),
               }
             : c,
         ),
       );
+      setStreamingDraft((prev) => (prev?.message.id === assistantMsgId ? null : prev));
     } else if (firebaseUser) {
+      setCloudMessages((prev) =>
+        prev.some((m) => m.id === assistantMsgId) ? prev : [...prev, finalAssistantMsg],
+      );
+      setStreamingDraft((prev) => (prev?.message.id === assistantMsgId ? null : prev));
+      if (pendingPersistence) {
+        await pendingPersistence.catch(() => {});
+      }
       await saveMessageRecord(finalAssistantMsg, firebaseUser.uid).catch(() => {});
       await updateConversationRecord(convId, {
         messageCount: history.length + 1,
         lastMessagePreview: finalAssistantMsg.content.slice(0, 120),
       }).catch(() => {});
+    } else {
+      setStreamingDraft((prev) => (prev?.message.id === assistantMsgId ? null : prev));
+    }
+
+    if (
+      finalAssistantMsg.content &&
+      !finalAssistantMsg.content.startsWith('Error: ') &&
+      finalAssistantMsg.content !== 'Stopped.'
+    ) {
+      void maybeGenerateThematicTitle(convId, [...history, finalAssistantMsg]);
     }
   };
 
@@ -424,6 +590,7 @@ export default function App() {
     attachments: ChatAttachment[],
     format: 'pdf' | 'docx' | 'pptx',
     model: string,
+    pendingPersistence?: Promise<unknown>,
   ) => {
     setIsStreaming(true);
     const assistantMsgId = makeSafeId('msg');
@@ -437,14 +604,7 @@ export default function App() {
       createdAt: Date.now(),
     };
 
-    if (!isVerifiedCloud) {
-      setGuestMessagesMap((prev) => ({
-        ...prev,
-        [convId]: [...(prev[convId] || []), placeholderAssistant],
-      }));
-    } else {
-      setCloudMessages((prev) => [...prev, placeholderAssistant]);
-    }
+    setStreamingDraft({ conversationId: convId, message: placeholderAssistant });
 
     let generatedFile: GeneratedChatFile | undefined;
     let finalText = '';
@@ -459,7 +619,7 @@ export default function App() {
       generatedFile = await generateDirectFile({
         prompt: promptText,
         format,
-        language: preferences.language,
+        language: 'auto',
         contextText: contextText || undefined,
         useWebSearch: true,
         autoDownload: true,
@@ -505,7 +665,7 @@ export default function App() {
     if (!isVerifiedCloud) {
       setGuestMessagesMap((prev) => ({
         ...prev,
-        [convId]: (prev[convId] || []).map((m) => (m.id === assistantMsgId ? finalAssistantMsg : m)),
+        [convId]: [...(prev[convId] || []), finalAssistantMsg],
       }));
       setGuestConversations((prev) =>
         prev.map((c) =>
@@ -514,19 +674,34 @@ export default function App() {
                 ...c,
                 messageCount: history.length + 1,
                 lastMessagePreview: finalAssistantMsg.content.slice(0, 120),
+                updatedAt: Date.now(),
               }
             : c,
         ),
       );
+      setStreamingDraft((prev) => (prev?.message.id === assistantMsgId ? null : prev));
     } else if (firebaseUser) {
       setCloudMessages((prev) =>
-        prev.map((m) => (m.id === assistantMsgId ? finalAssistantMsg : m)),
+        prev.some((m) => m.id === assistantMsgId) ? prev : [...prev, finalAssistantMsg],
       );
+      setStreamingDraft((prev) => (prev?.message.id === assistantMsgId ? null : prev));
+      if (pendingPersistence) {
+        await pendingPersistence.catch(() => {});
+      }
       await saveMessageRecord(finalAssistantMsg, firebaseUser.uid).catch(() => {});
       await updateConversationRecord(convId, {
         messageCount: history.length + 1,
         lastMessagePreview: finalAssistantMsg.content.slice(0, 120),
       }).catch(() => {});
+    } else {
+      setStreamingDraft((prev) => (prev?.message.id === assistantMsgId ? null : prev));
+    }
+
+    if (generatedFile?.title && !autoTitledIdsRef.current.has(convId)) {
+      autoTitledIdsRef.current.add(convId);
+      void applyConversationTitle(convId, cleanGeneratedTitle(generatedFile.title, generatedFile.title));
+    } else if (!finalText.startsWith('Error: ')) {
+      void maybeGenerateThematicTitle(convId, [...history, finalAssistantMsg]);
     }
   };
 
@@ -550,23 +725,26 @@ export default function App() {
     let convId = activeConversationId;
     let currentHistory = activeMessages;
 
+    let persistUserPromise: Promise<unknown> = Promise.resolve();
     if (!convId) {
       convId = makeSafeId('conv');
       const newConv: Conversation = {
         id: convId,
         userId: firebaseUser?.uid || 'guest',
-        title: (text || attachments[0]?.name || 'New Conversation').slice(0, 80),
+        title: buildInitialThemeTitle(text, attachments),
         mode: 'chat',
         model,
         language: preferences.language,
         pinned: false,
         messageCount: 0,
         lastMessagePreview: text.slice(0, 120),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
       };
       setActiveConversationId(convId);
       currentHistory = [];
       if (isVerifiedCloud && firebaseUser) {
-        await createConversationRecord(newConv);
+        persistUserPromise = createConversationRecord(newConv).catch(() => {});
       } else {
         setGuestConversations((prev) => [newConv, ...prev]);
       }
@@ -587,7 +765,9 @@ export default function App() {
       setGuestMessagesMap((prev) => ({ ...prev, [convId!]: nextHistory }));
     } else if (firebaseUser) {
       setCloudMessages(nextHistory);
-      await saveMessageRecord(userMsg, firebaseUser.uid);
+      persistUserPromise = persistUserPromise
+        .then(() => saveMessageRecord(userMsg, firebaseUser.uid))
+        .catch(() => {});
     }
 
     const directFormat =
@@ -600,11 +780,20 @@ export default function App() {
         attachments,
         directFormat,
         model,
+        persistUserPromise,
       );
       return;
     }
 
-    await runChatCompletion(convId, nextHistory, attachments, model, thinkingLevel, useSearch);
+    await runChatCompletion(
+      convId,
+      nextHistory,
+      attachments,
+      model,
+      thinkingLevel,
+      useSearch,
+      persistUserPromise,
+    );
   };
 
   const handleEditAndResend = async (messageId: string, newText: string) => {
@@ -619,19 +808,21 @@ export default function App() {
       createdAt: Date.now(),
     };
     const nextHistory = [...truncated, updatedUserMsg];
+    let persistUserPromise: Promise<unknown> = Promise.resolve();
     if (!isVerifiedCloud) {
       setGuestMessagesMap((prev) => ({ ...prev, [activeConversationId]: nextHistory }));
     } else if (firebaseUser) {
       setCloudMessages(nextHistory);
-      await saveMessageRecord(updatedUserMsg, firebaseUser.uid);
+      persistUserPromise = saveMessageRecord(updatedUserMsg, firebaseUser.uid).catch(() => {});
     }
     await runChatCompletion(
       activeConversationId,
       nextHistory,
       [],
       selectedModel,
-      'LOW',
+      'MINIMAL',
       false,
+      persistUserPromise,
     );
   };
 
@@ -640,12 +831,20 @@ export default function App() {
     const idx = activeMessages.findIndex((m) => m.id === assistantMessageId);
     if (idx <= 0) return;
     const historyUpToUser = activeMessages.slice(0, idx);
+    if (!isVerifiedCloud) {
+      setGuestMessagesMap((prev) => ({
+        ...prev,
+        [activeConversationId]: historyUpToUser,
+      }));
+    } else {
+      setCloudMessages(historyUpToUser);
+    }
     await runChatCompletion(
       activeConversationId,
       historyUpToUser,
       [],
       selectedModel,
-      'LOW',
+      'MINIMAL',
       false,
     );
   };
@@ -734,10 +933,20 @@ export default function App() {
         conversations={conversations}
         activeConversationId={activeConversationId}
         onSelectConversation={(conv) => {
+          if (conv.id !== activeConversationId) {
+            abortRef.current?.abort();
+            setStreamingDraft(null);
+            if (isVerifiedCloud) setCloudMessages([]);
+          }
           setActiveConversationId(conv.id);
           setMode('chat');
         }}
-        onNewChat={() => setActiveConversationId(null)}
+        onNewChat={() => {
+          abortRef.current?.abort();
+          setStreamingDraft(null);
+          setCloudMessages([]);
+          setActiveConversationId(null);
+        }}
         onTogglePinConversation={async (id, pinned) => {
           if (isVerifiedCloud) await updateConversationRecord(id, { pinned });
           else
@@ -746,16 +955,34 @@ export default function App() {
             );
         }}
         onRenameConversation={async (id, title) => {
-          if (isVerifiedCloud) await updateConversationRecord(id, { title });
-          else
+          manuallyRenamedIdsRef.current.add(id);
+          if (isVerifiedCloud) {
+            setCloudConversations((prev) =>
+              prev.map((c) => (c.id === id ? { ...c, title } : c)),
+            );
+            await updateConversationRecord(id, { title });
+          } else {
             setGuestConversations((prev) =>
               prev.map((c) => (c.id === id ? { ...c, title } : c)),
             );
+          }
         }}
         onDeleteConversation={async (id) => {
-          if (activeConversationId === id) setActiveConversationId(null);
-          if (isVerifiedCloud && firebaseUser) await deleteConversationRecord(id, firebaseUser.uid);
-          else setGuestConversations((prev) => prev.filter((c) => c.id !== id));
+          if (activeConversationId === id) {
+            abortRef.current?.abort();
+            setStreamingDraft(null);
+            setActiveConversationId(null);
+          }
+          if (isVerifiedCloud && firebaseUser) {
+            await deleteConversationRecord(id, firebaseUser.uid);
+          } else {
+            setGuestConversations((prev) => prev.filter((c) => c.id !== id));
+            setGuestMessagesMap((prev) => {
+              const next = { ...prev };
+              delete next[id];
+              return next;
+            });
+          }
         }}
         language={preferences.language}
         theme={preferences.theme}
@@ -768,11 +995,13 @@ export default function App() {
       />
 
       <div className="flex-1 flex flex-col min-w-0 h-full">
-        {/* Whisper-quiet Top Bar (mobile drawer trigger on Home Screen, clean title/export in Chat, back link in Tools) */}
+        {/* Whisper-quiet Top Bar (mobile drawer & sign-in on Home Screen, clean title/export in Chat, back link in Tools) */}
         <header
           className={`h-12 shrink-0 px-3 sm:px-5 flex items-center justify-between gap-3 ${
             isHomeScreen
-              ? 'lg:hidden'
+              ? userProfile
+                ? 'lg:hidden'
+                : 'bg-transparent'
               : 'border-b border-[#E6E5EE]/70 dark:border-[#22222B] bg-[#FFFFFF]/90 dark:bg-[#121215]/90 backdrop-blur-md'
           }`}
         >
@@ -810,45 +1039,57 @@ export default function App() {
             )}
           </div>
 
-          {mode === 'chat' && activeMessages.length > 0 && (
-            <div className="relative shrink-0" ref={exportMenuRef}>
+          <div className="flex items-center gap-2 shrink-0">
+            {mode === 'chat' && activeMessages.length > 0 && (
+              <div className="relative shrink-0" ref={exportMenuRef}>
+                <button
+                  type="button"
+                  onClick={() => setExportMenuOpen((o) => !o)}
+                  aria-expanded={exportMenuOpen}
+                  aria-label="Export conversation"
+                  title="Export conversation"
+                  className="p-2 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#18181D] transition-colors duration-150"
+                >
+                  <Download className="w-4 h-4" />
+                </button>
+
+                {exportMenuOpen && (
+                  <div className="absolute end-0 top-full mt-1.5 w-44 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] shadow-xl p-1 z-30 space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleExportConversation('md');
+                      }}
+                      className="w-full text-start px-3 py-1.5 rounded-lg text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C]"
+                    >
+                      Export Markdown (.md)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleExportConversation('json');
+                      }}
+                      className="w-full text-start px-3 py-1.5 rounded-lg text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C]"
+                    >
+                      Export JSON (.json)
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!userProfile && (
               <button
                 type="button"
-                onClick={() => setExportMenuOpen((o) => !o)}
-                aria-expanded={exportMenuOpen}
-                aria-label="Export conversation"
-                title="Export conversation"
-                className="p-2 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#18181D] transition-colors duration-150"
+                onClick={() => setAuthModalOpen(true)}
+                className="px-3.5 py-1.5 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] hover:border-[#7C52DC]/60 dark:hover:border-[#9670F5]/60 text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] transition-colors duration-150 whitespace-nowrap"
               >
-                <Download className="w-4 h-4" />
+                {labels.signIn}
               </button>
-
-              {exportMenuOpen && (
-                <div className="absolute end-0 top-full mt-1.5 w-44 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] shadow-xl p-1 z-30 space-y-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExportMenuOpen(false);
-                      handleExportConversation('md');
-                    }}
-                    className="w-full text-start px-3 py-1.5 rounded-lg text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C]"
-                  >
-                    Export Markdown (.md)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExportMenuOpen(false);
-                      handleExportConversation('json');
-                    }}
-                    className="w-full text-start px-3 py-1.5 rounded-lg text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C]"
-                  >
-                    Export JSON (.json)
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+            )}
+          </div>
         </header>
 
         {/* Unverified Email Banner (for new email/password registrations) */}
@@ -959,6 +1200,7 @@ export default function App() {
             {mode === 'presentations' && (
               <PresentationStudio
                 uid={firebaseUser?.uid || null}
+                userEmail={firebaseUser?.email || null}
                 emailVerified={Boolean(firebaseUser?.emailVerified)}
                 language={preferences.language}
                 artifacts={artifacts}

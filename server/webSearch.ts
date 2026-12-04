@@ -65,7 +65,7 @@ export function extractCleanSearchQuery(rawPrompt: string): string {
   return cleaned.slice(0, 140);
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 4500, headers?: Record<string, string>): Promise<Response> {
+async function fetchWithTimeout(url: string, timeoutMs = 2200, headers?: Record<string, string>): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -86,7 +86,7 @@ async function fetchWithTimeout(url: string, timeoutMs = 4500, headers?: Record<
 async function searchBingRss(query: string, limit = 6): Promise<WebSearchItem[]> {
   try {
     const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&count=${limit}`;
-    const res = await fetchWithTimeout(url, 4000);
+    const res = await fetchWithTimeout(url, 2000);
     if (!res.ok) return [];
     const xml = await res.text();
     const items: WebSearchItem[] = [];
@@ -125,7 +125,7 @@ async function searchGoogleNewsRss(query: string, lang = 'en', limit = 4): Promi
     const hl = lang === 'ar' ? 'ar' : 'en-US';
     const ceid = lang === 'ar' ? 'EG:ar' : 'US:en';
     const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=${hl}&gl=${lang === 'ar' ? 'EG' : 'US'}&ceid=${ceid}`;
-    const res = await fetchWithTimeout(url, 3800);
+    const res = await fetchWithTimeout(url, 2000);
     if (!res.ok) return [];
     const xml = await res.text();
     const items: WebSearchItem[] = [];
@@ -164,7 +164,7 @@ async function searchWikipedia(query: string, lang = 'en'): Promise<WebSearchIte
   const tryWiki = async (wikiLang: string): Promise<WebSearchItem[]> => {
     try {
       const searchUrl = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=2`;
-      const res = await fetchWithTimeout(searchUrl, 3500);
+      const res = await fetchWithTimeout(searchUrl, 1600);
       if (!res.ok) return [];
       const data = (await res.json()) as {
         query?: { search?: Array<{ title: string; snippet?: string }> };
@@ -174,7 +174,7 @@ async function searchWikipedia(query: string, lang = 'en'): Promise<WebSearchIte
 
       const titles = hits.map((h) => h.title).join('|');
       const extractUrl = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(titles)}&prop=extracts&explaintext=true&exchars=1200&format=json`;
-      const exRes = await fetchWithTimeout(extractUrl, 3500);
+      const exRes = await fetchWithTimeout(extractUrl, 1600);
       const extractsMap = new Map<string, string>();
       if (exRes.ok) {
         const exData = (await exRes.json()) as {
@@ -246,7 +246,7 @@ export async function fetchSpecificUrlsContext(urls: string[]): Promise<WebSearc
 
   const settled = await Promise.allSettled(
     safeUrls.map(async (uri): Promise<WebSearchItem | null> => {
-      const res = await fetchWithTimeout(uri, 4000);
+      const res = await fetchWithTimeout(uri, 2200);
       if (!res.ok) return null;
       const html = await res.text();
       const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);

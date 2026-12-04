@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import {
   connectGoogleSlides,
+  formatGoogleAuthError,
   getGoogleAccessToken,
   hasGoogleSlidesAccess,
   makeSafeId,
@@ -30,6 +31,7 @@ import type { GeneratedArtifact, LanguageCode, PresentationSpec, SlideSpec } fro
 
 interface PresentationStudioProps {
   uid: string | null;
+  userEmail?: string | null;
   emailVerified: boolean;
   language: LanguageCode;
   artifacts: GeneratedArtifact[];
@@ -48,6 +50,7 @@ const THEMES: Array<{ id: PresentationSpec['theme']; label: string }> = [
 
 export function PresentationStudio({
   uid,
+  userEmail,
   emailVerified,
   language,
   artifacts,
@@ -94,9 +97,13 @@ export function PresentationStudio({
     try {
       await connectGoogleSlides();
       setGoogleConnected(true);
-      setStatusNote('Google Slides connected. New presentations will generate directly in Google Slides.');
+      setStatusNote(
+        userEmail
+          ? `Google Slides connected using ${userEmail}. New presentations will generate directly in Google Slides.`
+          : 'Google Slides connected. New presentations will generate directly in Google Slides.',
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to connect Google Slides.');
+      setError(formatGoogleAuthError(err, 'Failed to connect Google Slides.'));
     } finally {
       setConnectingGoogle(false);
     }
@@ -161,7 +168,7 @@ export function PresentationStudio({
         'luna-deck';
       triggerBlobDownload(blob, `${slug}.${format}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Export error.');
+      setError(formatGoogleAuthError(err, 'Export error.'));
     } finally {
       setExporting(false);
     }
@@ -237,7 +244,7 @@ export function PresentationStudio({
     try {
       await pushDeckToGoogleSlides(deck, false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to create presentation in Google Slides.');
+      setError(formatGoogleAuthError(err, 'Failed to create presentation in Google Slides.'));
     } finally {
       setPushingSlides(false);
     }
@@ -301,13 +308,16 @@ export function PresentationStudio({
             {googleConnected ? (
               <div className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 text-xs font-medium">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>Google Slides Connected</span>
+                <span>
+                  {userEmail ? `Google Slides Connected (${userEmail})` : 'Google Slides Connected'}
+                </span>
               </div>
             ) : (
               <GoogleSignInButton
                 onClick={handleConnectGoogle}
                 disabled={connectingGoogle}
                 compact
+                label={userEmail ? 'Continue with Google' : undefined}
               />
             )}
             <button
@@ -327,12 +337,15 @@ export function PresentationStudio({
               <span className="font-semibold text-[#14131A] dark:text-[#F2F2F6]">
                 Google Slides Engine:
               </span>{' '}
-              Sign in with Google to generate presentations directly in your Google Slides account and export .PPTX from Google Drive.
+              {userEmail
+                ? `Continue with your signed-in account (${userEmail}) to generate presentations directly in Google Slides and export .PPTX from Google Drive.`
+                : 'Sign in with Google to generate presentations directly in your Google Slides account and export .PPTX from Google Drive.'}
             </div>
             <GoogleSignInButton
               onClick={handleConnectGoogle}
               disabled={connectingGoogle}
               compact
+              label={userEmail ? `Continue as ${userEmail}` : undefined}
             />
           </div>
         )}
@@ -893,9 +906,7 @@ export function PresentationStudio({
                     await pushDeckToGoogleSlides(deck, false);
                   } catch (err) {
                     setError(
-                      err instanceof Error
-                        ? err.message
-                        : 'Failed to create presentation in Google Slides.',
+                      formatGoogleAuthError(err, 'Failed to create presentation in Google Slides.'),
                     );
                   } finally {
                     setPushingSlides(false);

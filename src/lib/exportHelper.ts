@@ -164,7 +164,7 @@ export async function generateDirectFile({
 }: {
   prompt: string;
   format: 'pdf' | 'docx' | 'pptx';
-  language: LanguageCode;
+  language?: LanguageCode | 'auto';
   contextText?: string;
   useWebSearch?: boolean;
   autoDownload?: boolean;

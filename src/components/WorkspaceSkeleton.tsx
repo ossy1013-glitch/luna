@@ -1,3 +1,5 @@
+import { LunaLogo } from './LunaLogo';
+
 export function AppShellSkeleton() {
   return (
     <div className="h-screen w-full overflow-hidden flex bg-[#FFFFFF] dark:bg-[#121215]">
@@ -31,7 +33,7 @@ export function AppShellSkeleton() {
       {/* Centered Home Screen Skeleton */}
       <div className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 pb-10 min-w-0">
         <div className="w-full max-w-[700px] flex flex-col items-center space-y-5">
-          <div className="w-8 h-8 rounded-[10px] bg-[#F1F0F6] dark:bg-[#202027] luna-skeleton" />
+          <LunaLogo size={48} showWordmark={false} variant="circle" animateOpening={true} />
           <div className="w-64 h-8 rounded-xl bg-[#F1F0F6] dark:bg-[#202027] luna-skeleton" />
           <div className="w-full h-28 rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9]/60 dark:bg-[#18181D] luna-skeleton" />
           <div className="flex flex-wrap justify-center gap-2">

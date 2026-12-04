@@ -3,6 +3,7 @@ interface GoogleSignInButtonProps {
   disabled?: boolean;
   fullWidth?: boolean;
   compact?: boolean;
+  label?: string;
 }
 
 export function GoogleSignInButton({
@@ -10,7 +11,10 @@ export function GoogleSignInButton({
   disabled = false,
   fullWidth = false,
   compact = false,
+  label,
 }: GoogleSignInButtonProps) {
+  const buttonText = label || (compact ? 'Connect Google' : 'Continue with Google');
+
   return (
     <button
       type="button"
@@ -49,8 +53,8 @@ export function GoogleSignInButton({
             <path fill="none" d="M0 0h48v48H0z" />
           </svg>
         </div>
-        <span className="gsi-material-button-contents font-medium whitespace-nowrap">
-          Sign in with Google
+        <span className="gsi-material-button-contents font-medium whitespace-nowrap truncate max-w-[230px]">
+          {buttonText}
         </span>
       </div>
     </button>

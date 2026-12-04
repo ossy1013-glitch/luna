@@ -388,13 +388,13 @@ export async function generateEdgePdfBytes(
         logoKind === 'png'
           ? await pdfDoc.embedPng(options.logoBytes)
           : await pdfDoc.embedJpg(options.logoBytes);
-      page.drawImage(img, { x: MARGIN, y: PAGE_H - 100, width: 126, height: 70 });
+      page.drawImage(img, { x: MARGIN, y: PAGE_H - 100, width: 70, height: 70 });
       logoEmbedded = true;
     } catch {
       logoEmbedded = false;
     }
   }
-  const brandTextX = logoEmbedded ? 194 : MARGIN;
+  const brandTextX = logoEmbedded ? 138 : MARGIN;
   drawTextLine(page, 'LUNA AI', {
     x: brandTextX,
     y: PAGE_H - 58,
@@ -961,9 +961,13 @@ export async function generateEdgePptxBytes(
 
   const palette = PPTX_THEMES[deck.theme] || PPTX_THEMES.modern;
   const isRtl = deck.language === 'ar' || hasArabic(deck.title || '');
-  const logoDataUri =
+  const logoKind =
     options?.logoBytes && options.logoBytes.length > 100
-      ? `image/jpeg;base64,${uint8ToBase64(options.logoBytes)}`
+      ? detectImageKind(options.logoBytes)
+      : null;
+  const logoDataUri =
+    options?.logoBytes && logoKind
+      ? `image/${logoKind === 'png' ? 'png' : 'jpeg'};base64,${uint8ToBase64(options.logoBytes)}`
       : null;
 
   (deck.slides || []).forEach((s, index) => {
@@ -984,7 +988,7 @@ export async function generateEdgePptxBytes(
 
     if (isCover) {
       if (logoDataUri) {
-        slide.addImage({ data: logoDataUri, x: 10.2, y: 0.45, w: 2.55, h: 1.39 });
+        slide.addImage({ data: logoDataUri, x: 11.2, y: 0.45, w: 1.5, h: 1.5 });
       } else {
         slide.addShape(pptx.ShapeType.ellipse, {
           x: 10.6,

@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
-  ChevronDown,
   Code2,
   Compass,
   FileSearch,
@@ -98,8 +97,6 @@ export function Sidebar({
     { id: 'files', label: labels.fileAnalysis, icon: FileSearch },
   ];
 
-  const activeTool = tools.find((item) => item.id === mode) || (mode === 'admin' ? { id: 'admin' as WorkspaceMode, label: labels.adminDashboard, icon: ShieldCheck } : null);
-
   useEffect(() => {
     if (!collapsed || !toolsOpen) return;
     const onPointerDown = (e: MouseEvent) => {
@@ -176,23 +173,27 @@ export function Sidebar({
           <>
             <button
               type="button"
+              title={conv.title}
               onClick={() => {
                 onSelectConversation(conv);
                 onCloseMobile();
               }}
-              className="flex-1 flex items-center gap-2 text-start min-w-0 py-0.5"
+              className="flex-1 flex items-center gap-2 text-start min-w-0 py-0.5 cursor-pointer"
             >
               {conv.pinned && (
                 <Pin className="w-3 h-3 shrink-0 text-[#7C52DC] dark:text-[#9670F5]" />
               )}
               <span className="truncate">{conv.title}</span>
             </button>
-            <div className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex items-center gap-0.5 shrink-0 transition-opacity duration-150">
+            <div className="opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto flex items-center gap-0.5 shrink-0 transition-opacity duration-150">
               <button
                 type="button"
                 aria-label={conv.pinned ? labels.unpinChat : labels.pinChat}
                 title={conv.pinned ? labels.unpinChat : labels.pinChat}
-                onClick={() => onTogglePinConversation(conv.id, !conv.pinned)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onTogglePinConversation(conv.id, !conv.pinned);
+                }}
                 className={`p-1 rounded-md hover:bg-[#E6E5EE]/80 dark:hover:bg-[#2A2A34] transition-colors ${
                   conv.pinned
                     ? 'text-[#7C52DC] dark:text-[#9670F5]'
@@ -205,7 +206,8 @@ export function Sidebar({
                 type="button"
                 aria-label="Rename chat"
                 title="Rename"
-                onClick={() => {
+                onClick={(e) => {
+                  e.stopPropagation();
                   setEditingId(conv.id);
                   setEditTitle(conv.title);
                 }}
@@ -217,7 +219,10 @@ export function Sidebar({
                 type="button"
                 aria-label="Delete chat"
                 title="Delete"
-                onClick={() => onDeleteConversation(conv.id)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDeleteConversation(conv.id);
+                }}
                 className="p-1 rounded-md text-[#666474] dark:text-[#9492A2] hover:bg-red-500/10 hover:text-red-500"
               >
                 <Trash2 className="w-3 h-3" />
@@ -331,131 +336,126 @@ export function Sidebar({
           </div>
         )}
 
-        {/* Single Clean Tools Menu */}
-        <div className="relative" ref={collapsedToolsRef}>
-          <button
-            type="button"
-            onClick={() => setToolsOpen((o) => !o)}
-            aria-expanded={toolsOpen}
-            title={collapsed ? labels.tools : undefined}
-            className={`w-full flex items-center ${
-              collapsed ? 'justify-center px-2' : 'justify-between px-3'
-            } gap-2 py-2 rounded-[10px] text-[13px] font-medium transition-colors duration-150 ${
-              activeTool || toolsOpen
-                ? 'bg-[#EDE7FA]/80 dark:bg-[#231C38] text-[#7C52DC] dark:text-[#C4AEFF]'
-                : 'text-[#4B4958] dark:text-[#A3A1B0] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
-            }`}
-          >
-            <span className="inline-flex items-center gap-2.5 min-w-0">
+        {/* Collapsed Desktop Icon-Rail Tools Popover */}
+        {collapsed && (
+          <div className="relative" ref={collapsedToolsRef}>
+            <button
+              type="button"
+              onClick={() => setToolsOpen((o) => !o)}
+              aria-expanded={toolsOpen}
+              title={labels.tools}
+              aria-label={labels.tools}
+              className={`w-full flex items-center justify-center px-2 py-2 rounded-[10px] text-[13px] font-medium transition-colors duration-150 ${
+                mode !== 'chat' || toolsOpen
+                  ? 'bg-[#EDE7FA]/80 dark:bg-[#231C38] text-[#7C52DC] dark:text-[#C4AEFF]'
+                  : 'text-[#4B4958] dark:text-[#A3A1B0] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
+              }`}
+            >
               <Wrench className="w-4 h-4 shrink-0" />
-              {!collapsed && (
-                <span className="truncate">{activeTool ? activeTool.label : labels.tools}</span>
-              )}
-            </span>
-            {!collapsed && (
-              <ChevronDown
-                className={`w-3.5 h-3.5 shrink-0 transition-transform duration-150 ${
-                  toolsOpen ? 'rotate-180' : ''
-                }`}
-              />
-            )}
-          </button>
+            </button>
 
-          {toolsOpen && !collapsed && (
-            <div className="mt-1 ms-1 ps-2 border-s border-[#E6E5EE] dark:border-[#24242E] space-y-0.5">
-              {tools.map((item) => {
-                const Icon = item.icon;
-                const active = mode === item.id;
-                return (
+            {toolsOpen && (
+              <div className="absolute start-full top-0 ms-2 w-52 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] shadow-xl p-1.5 z-40 space-y-0.5">
+                {tools.map((item) => {
+                  const Icon = item.icon;
+                  const active = mode === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => {
+                        onSelectMode(item.id);
+                        setToolsOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors duration-150 ${
+                        active
+                          ? 'bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]'
+                          : 'text-[#4B4958] dark:text-[#C5C3D1] hover:bg-[#F1F0F6] dark:hover:bg-[#202027]'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5 shrink-0 text-[#7C52DC] dark:text-[#9670F5]" />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+                {isAdmin && (
                   <button
-                    key={item.id}
                     type="button"
                     onClick={() => {
-                      onSelectMode(item.id);
-                      setToolsOpen(false);
-                      onCloseMobile();
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-[13px] transition-colors duration-150 ${
-                      active
-                        ? 'bg-white dark:bg-[#1E1E25] text-[#7C52DC] dark:text-[#C4AEFF] font-medium'
-                        : 'text-[#595766] dark:text-[#9D9BAD] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">{item.label}</span>
-                  </button>
-                );
-              })}
-
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSelectMode('admin');
-                    setToolsOpen(false);
-                    onCloseMobile();
-                  }}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-[13px] transition-colors duration-150 ${
-                    mode === 'admin'
-                      ? 'bg-white dark:bg-[#1E1E25] text-[#7C52DC] dark:text-[#C4AEFF] font-medium'
-                      : 'text-[#595766] dark:text-[#9D9BAD] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
-                  }`}
-                >
-                  <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{labels.adminDashboard}</span>
-                </button>
-              )}
-            </div>
-          )}
-
-          {toolsOpen && collapsed && (
-            <div className="absolute start-full top-0 ms-2 w-52 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] shadow-xl p-1.5 z-40 space-y-0.5">
-              {tools.map((item) => {
-                const Icon = item.icon;
-                const active = mode === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      onSelectMode(item.id);
+                      onSelectMode('admin');
                       setToolsOpen(false);
                     }}
                     className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors duration-150 ${
-                      active
+                      mode === 'admin'
                         ? 'bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]'
                         : 'text-[#4B4958] dark:text-[#C5C3D1] hover:bg-[#F1F0F6] dark:hover:bg-[#202027]'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5 shrink-0 text-[#7C52DC] dark:text-[#9670F5]" />
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#7C52DC] dark:text-[#9670F5]" />
+                    <span className="truncate">{labels.adminDashboard}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Scrollable Tools & Conversation History */}
+      <div className="flex-1 overflow-y-auto px-2.5 space-y-4 pb-3">
+        {!collapsed && (
+          <div>
+            <div className="px-2.5 mb-1 text-[11px] font-medium text-[#666474] dark:text-[#7E7C8F]">
+              {labels.tools}
+            </div>
+            <nav className="space-y-0.5" aria-label={labels.tools}>
+              {tools.map((item) => {
+                const Icon = item.icon;
+                const active = mode === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectMode(item.id);
+                      onCloseMobile();
+                    }}
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-[13px] transition-colors duration-150 ${
+                      active
+                        ? 'bg-white dark:bg-[#1E1E25] text-[#7C52DC] dark:text-[#C4AEFF] font-medium border border-[#E6E5EE] dark:border-[#2A2A34]'
+                        : 'text-[#595766] dark:text-[#9D9BAD] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6] border border-transparent'
+                    }`}
+                  >
+                    <Icon
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        active ? 'text-[#7C52DC] dark:text-[#9670F5]' : ''
+                      }`}
+                    />
                     <span className="truncate">{item.label}</span>
                   </button>
                 );
               })}
+
               {isAdmin && (
                 <button
                   type="button"
                   onClick={() => {
                     onSelectMode('admin');
-                    setToolsOpen(false);
+                    onCloseMobile();
                   }}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors duration-150 ${
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-[13px] transition-colors duration-150 ${
                     mode === 'admin'
-                      ? 'bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]'
-                      : 'text-[#4B4958] dark:text-[#C5C3D1] hover:bg-[#F1F0F6] dark:hover:bg-[#202027]'
+                      ? 'bg-white dark:bg-[#1E1E25] text-[#7C52DC] dark:text-[#C4AEFF] font-medium border border-[#E6E5EE] dark:border-[#2A2A34]'
+                      : 'text-[#595766] dark:text-[#9D9BAD] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6] border border-transparent'
                   }`}
                 >
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#7C52DC] dark:text-[#9670F5]" />
                   <span className="truncate">{labels.adminDashboard}</span>
                 </button>
               )}
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Scrollable Conversation History */}
-      <div className="flex-1 overflow-y-auto px-2.5 space-y-4 pb-3">
+            </nav>
+          </div>
+        )}
         {!collapsed && pinnedConversations.length > 0 && (
           <div>
             <div className="px-2.5 mb-1 text-[11px] font-medium text-[#666474] dark:text-[#7E7C8F]">

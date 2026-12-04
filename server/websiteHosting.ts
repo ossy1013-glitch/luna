@@ -148,6 +148,19 @@ function readFirebaseConfig(): FirestoreConfig | null {
   }
 }
 
+function readDatabaseIdFromFirebaseJson(): string | undefined {
+  try {
+    const fbJsonPath = path.resolve(process.cwd(), 'firebase.json');
+    if (!fs.existsSync(fbJsonPath)) return undefined;
+    const parsed = JSON.parse(fs.readFileSync(fbJsonPath, 'utf-8')) as {
+      firestore?: { database?: string };
+    };
+    return parsed?.firestore?.database;
+  } catch {
+    return undefined;
+  }
+}
+
 interface FirestoreValue {
   stringValue?: string;
   arrayValue?: { values?: FirestoreValue[] };
@@ -158,7 +171,7 @@ export async function fetchSiteFromFirestore(slug: string): Promise<HostedSiteRe
   if (!isValidSiteSlug(slug)) return null;
   const cfg = readFirebaseConfig();
   if (!cfg?.projectId || !cfg?.apiKey) return null;
-  const dbId = cfg.firestoreDatabaseId || '(default)';
+  const dbId = cfg.firestoreDatabaseId || readDatabaseIdFromFirebaseJson() || '(default)';
   const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(cfg.projectId)}/databases/${encodeURIComponent(dbId)}/documents/published_sites/${encodeURIComponent(slug)}?key=${encodeURIComponent(cfg.apiKey)}`;
 
   try {

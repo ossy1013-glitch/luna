@@ -108,8 +108,103 @@
   }
 }
 
+@keyframes lunaOrbitSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes lunaLogoBreathe {
+  0%, 100% {
+    transform: scale(0.93);
+    opacity: 0.86;
+  }
+  50% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+}
+
+@keyframes lunaOpeningReveal {
+  0% {
+    transform: scale(0.62) rotate(-135deg);
+    opacity: 0;
+  }
+  68% {
+    transform: scale(1.08) rotate(10deg);
+    opacity: 1;
+  }
+  100% {
+    transform: scale(1) rotate(0deg);
+    opacity: 1;
+  }
+}
+
+@keyframes lunaOpeningFloat {
+  0%, 100% {
+    transform: translateY(0px) scale(1) rotate(-3deg);
+  }
+  50% {
+    transform: translateY(-3px) scale(1.04) rotate(3deg);
+  }
+}
+
+@keyframes lunaOpeningAura {
+  0%, 100% {
+    transform: scale(0.92);
+    opacity: 0.24;
+  }
+  50% {
+    transform: scale(1.16);
+    opacity: 0.48;
+  }
+}
+
+@keyframes lunaHomeReveal {
+  0% {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .luna-skeleton {
   animation: lunaPulse 1.5s ease-in-out infinite;
+}
+
+.luna-answering-ring {
+  animation: lunaOrbitSpin 1.35s linear infinite;
+}
+
+.luna-answering-emblem {
+  animation: lunaLogoBreathe 1.4s ease-in-out infinite;
+}
+
+.luna-opening-emblem {
+  animation:
+    lunaOpeningReveal 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    lunaOpeningFloat 5.2s ease-in-out 0.72s infinite;
+  will-change: transform, opacity;
+}
+
+.luna-opening-ring {
+  animation: lunaOrbitSpin 5.5s linear infinite;
+  will-change: transform;
+}
+
+.luna-opening-aura {
+  animation: lunaOpeningAura 3.4s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.luna-home-reveal {
+  animation: lunaHomeReveal 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .luna-streaming-caret {

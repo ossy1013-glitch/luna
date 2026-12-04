@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import firebaseConfig from './firebase-applet-config.json';
+import firebaseJson from './firebase.json';
 import {
   generateEdgeDocxBytes,
   generateEdgePdfBytes,
@@ -11,6 +12,20 @@ import {
   type EdgeSpreadsheetSpec,
 } from './server/edgeDocGenerator.ts';
 
+import {
+  OPENAI_MODELS,
+  callOpenAiChatCompletion,
+  callOpenAiImageGeneration,
+  callOpenAiTranscribe,
+  callOpenAiTts,
+  getUsableOpenAiKeys,
+  isOpenAiAuthOrQuotaError,
+  isOpenAiModel,
+  openOpenAiChatStream,
+  parseApiKeyList,
+  resolveOpenAiModel,
+} from './server/openai.ts';
+
 interface Fetcher {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
 }
@@ -18,6 +33,14 @@ interface Fetcher {
 export interface WorkerEnv {
   ASSETS: Fetcher;
   GEMINI_API_KEY?: string;
+  GEMINI_API_KEYS?: string;
+  GEMINI_API_KEY_2?: string;
+  GEMINI_API_KEY_3?: string;
+  GOOGLE_API_KEY?: string;
+  OPENAI_API_KEY?: string;
+  OPENAI_API_KEYS?: string;
+  OPENAI_API_KEY_2?: string;
+  OPENAI_API_KEY_3?: string;
   APP_URL?: string;
   NODE_BACKEND_URL?: string;
 }
@@ -120,6 +143,7 @@ interface DocumentSpec {
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const ADMIN_EMAIL = 'nity.sama@gmail.com';
 const SUPPORTED_MODELS = [
+  ...OPENAI_MODELS,
   {
     id: 'gemini-3.1-flash-lite',
     name: 'LUNA Swift (Ultra Fast)',
@@ -222,9 +246,95 @@ function extractGoogleBearerToken(authHeader: string | null): string | null {
   return token;
 }
 
-function resolveModel(requestedModel?: string): string {
+const geminiKeyCooldowns = new Map<string, { until: number; authDead: boolean }>();
+
+function getWorkerGeminiKeys(env: WorkerEnv): string[] {
+  return parseApiKeyList(
+    env.GEMINI_API_KEY,
+    env.GEMINI_API_KEYS,
+    env.GEMINI_API_KEY_2,
+    env.GEMINI_API_KEY_3,
+    env.GOOGLE_API_KEY,
+  );
+}
+
+function getWorkerOpenAiKeys(env: WorkerEnv): string[] {
+  return parseApiKeyList(
+    env.OPENAI_API_KEY,
+    env.OPENAI_API_KEYS,
+    env.OPENAI_API_KEY_2,
+    env.OPENAI_API_KEY_3,
+  );
+}
+
+function isGeminiAuthError(err: unknown): boolean {
+  const status = err instanceof ApiError ? err.status : 0;
+  const raw = err instanceof Error ? err.message : String(err);
+  return (
+    status === 401 ||
+    status === 403 ||
+    raw.includes('API_KEY_INVALID') ||
+    raw.includes('API key not valid') ||
+    raw.includes('PERMISSION_DENIED')
+  );
+}
+
+function markGeminiKeyFailed(rawKey: string | undefined, err: unknown): void {
+  const cleaned = rawKey?.trim() || '';
+  if (!cleaned) return;
+  const status = err instanceof ApiError ? err.status : 0;
+  const raw = err instanceof Error ? err.message : String(err);
+  if (isGeminiAuthError(err)) {
+    geminiKeyCooldowns.set(cleaned, { until: Date.now() + 24 * 60 * 60 * 1000, authDead: true });
+  } else if (status === 429 || raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
+    geminiKeyCooldowns.set(cleaned, { until: Date.now() + 5 * 60 * 1000, authDead: false });
+  } else {
+    geminiKeyCooldowns.set(cleaned, { until: Date.now() + 15 * 1000, authDead: false });
+  }
+}
+
+function getUsableGeminiKeys(env: WorkerEnv): string[] {
+  const keys = getWorkerGeminiKeys(env);
+  const now = Date.now();
+  const active: string[] = [];
+  const tempFallback: string[] = [];
+  for (const k of keys) {
+    const entry = geminiKeyCooldowns.get(k);
+    if (!entry || entry.until <= now) {
+      if (entry) geminiKeyCooldowns.delete(k);
+      active.push(k);
+    } else if (!entry.authDead) {
+      tempFallback.push(k);
+    }
+  }
+  return active.length > 0 ? active : tempFallback;
+}
+
+function hasUsableGeminiKey(env: WorkerEnv): boolean {
+  return getUsableGeminiKeys(env).length > 0;
+}
+
+function hasUsableOpenAiKey(env: WorkerEnv): boolean {
+  return getUsableOpenAiKeys(getWorkerOpenAiKeys(env)).length > 0;
+}
+
+function detectPromptLanguage(text?: string): string {
+  if (!text) return 'auto';
+  if (/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(text)) return 'ar';
+  return 'auto';
+}
+
+function getDefaultInternalModel(env: WorkerEnv): string {
+  if (hasUsableGeminiKey(env)) return 'gemini-3.1-flash-lite';
+  return hasUsableOpenAiKey(env) ? 'gpt-4o-mini' : 'gemini-3.1-flash-lite';
+}
+
+function resolveModel(requestedModel: string | undefined, env?: WorkerEnv): string {
+  if (requestedModel === 'gpt-4o') return 'gpt-4o';
+  if (requestedModel === 'gpt-4o-mini') return 'gpt-4o-mini';
   if (requestedModel === 'gemini-4-hydrogen') return 'gemini-4-hydrogen';
-  return 'gemini-3.1-flash-lite';
+  if (requestedModel === 'gemini-3.1-flash-lite') return 'gemini-3.1-flash-lite';
+  return env ? getDefaultInternalModel(env) : 'gemini-3.1-flash-lite';
 }
 
 function buildThinkingConfig(
@@ -261,19 +371,32 @@ class ApiError extends Error {
 }
 
 function isTransientError(err: unknown): boolean {
-  if (err instanceof ApiError && (err.status === 503 || err.status === 429)) return true;
+  if (err instanceof ApiError && (err.status === 503 || err.status === 502 || err.status === 504 || err.status === 429)) {
+    return true;
+  }
   const raw = err instanceof Error ? err.message : String(err);
+  const name = err instanceof Error ? err.name : '';
   return (
     raw.includes('503') ||
+    raw.includes('502') ||
+    raw.includes('504') ||
     raw.includes('UNAVAILABLE') ||
+    raw.includes('Service Unavailable') ||
     raw.includes('high demand') ||
+    raw.includes('overloaded') ||
     raw.includes('429') ||
-    raw.includes('RESOURCE_EXHAUSTED')
+    raw.includes('RESOURCE_EXHAUSTED') ||
+    raw.includes('ECONNRESET') ||
+    raw.includes('ETIMEDOUT') ||
+    raw.includes('fetch failed') ||
+    raw.includes('timed out') ||
+    raw.includes('This operation was aborted') ||
+    name === 'TimeoutError'
   );
 }
 
 function extractReadableMessage(raw: string): string {
-  let current = raw;
+  let current = raw.replace(/^OpenAI\s+\d+(?:\s*\([^)]+\))?:\s*/i, '').trim();
   for (let i = 0; i < 3; i++) {
     try {
       const parsed = JSON.parse(current) as { error?: { message?: string } | string; message?: string };
@@ -298,25 +421,67 @@ function extractReadableMessage(raw: string): string {
 }
 
 function formatGeminiError(err: unknown): { status: number; message: string; code: string } {
-  if (err instanceof ApiError && err.code === 'MISSING_API_KEY') {
+  if (
+    err instanceof ApiError &&
+    (err.code === 'MISSING_API_KEY' ||
+      err.code === 'GOOGLE_SLIDES_ERROR' ||
+      err.code === 'GOOGLE_DRIVE_ERROR')
+  ) {
     return { status: err.status, message: err.message, code: err.code };
   }
   const raw = err instanceof Error ? err.message : String(err);
-  const clean = extractReadableMessage(raw);
+  const errName = err instanceof Error ? err.name : '';
+  const clean = extractReadableMessage(raw).replace(/sk-[A-Za-z0-9_-]{6,}/g, 'sk-***');
   const statusHint = err instanceof ApiError ? err.status : 0;
 
-  if (statusHint === 403 || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID') || raw.includes('403')) {
+  if (
+    errName === 'AbortError' ||
+    errName === 'TimeoutError' ||
+    raw.includes('This operation was aborted') ||
+    raw.includes('timed out')
+  ) {
+    return {
+      status: 504,
+      code: 'REQUEST_TIMEOUT',
+      message: 'The AI request timed out while waiting for a response. Please retry.',
+    };
+  }
+
+  if (
+    raw.includes('invalid_api_key') ||
+    raw.includes('Incorrect API key') ||
+    raw.includes('OpenAI 401') ||
+    raw.includes('OpenAI 403')
+  ) {
     return {
       status: 403,
       code: 'API_KEY_ERROR',
-      message: 'Gemini API access requires a valid GEMINI_API_KEY configured in Worker Variables and Secrets.',
+      message: clean
+        ? `OpenAI API access error: ${clean}`
+        : 'OpenAI API access requires a valid OPENAI_API_KEY configured in Worker Variables and Secrets.',
+    };
+  }
+  if (statusHint === 403 || statusHint === 401 || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID') || raw.includes('403')) {
+    return {
+      status: 403,
+      code: 'API_KEY_ERROR',
+      message: 'AI API access requires a valid OPENAI_API_KEY or GEMINI_API_KEY configured in Worker Variables and Secrets.',
+    };
+  }
+  if (raw.includes('insufficient_quota')) {
+    return {
+      status: 429,
+      code: 'QUOTA_EXHAUSTED',
+      message: clean || 'OpenAI API quota exceeded. Check billing and usage limits on your OpenAI account.',
     };
   }
   if (statusHint === 429 || raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
     return {
       status: 429,
       code: 'QUOTA_EXHAUSTED',
-      message: 'API rate limit or quota reached. Please wait a moment and try again.',
+      message: isDailyQuotaError(err)
+        ? 'Daily free-tier API request limit reached. Please wait for the quota reset or select a billing-enabled API key in Settings > Secrets.'
+        : 'API rate limit or quota reached. Please wait a moment and try again.',
     };
   }
   if (statusHint === 503 || raw.includes('503') || raw.includes('UNAVAILABLE')) {
@@ -330,12 +495,12 @@ function formatGeminiError(err: unknown): { status: number; message: string; cod
     return {
       status: 404,
       code: 'MODEL_NOT_FOUND',
-      message: 'Requested Gemini model is unavailable.',
+      message: 'Requested AI model is unavailable.',
     };
   }
   return {
     status: statusHint >= 400 && statusHint < 600 ? statusHint : 500,
-    code: 'GEMINI_ERROR',
+    code: 'AI_ERROR',
     message: clean || 'An unexpected error occurred while processing the AI request.',
   };
 }
@@ -344,31 +509,124 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isDailyQuotaError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err);
+  return (
+    raw.includes('PerDay') ||
+    raw.includes('per day') ||
+    raw.includes('GenerateRequestsPerDay') ||
+    raw.includes('free_tier_requests')
+  );
+}
+
 async function withGeminiFallback<T>(
   primaryModel: string,
   fn: (modelToUse: string) => Promise<T>,
+  allowThirdRetry = true,
 ): Promise<{ result: T; modelUsed: string }> {
-  const attempts: Array<{ model: string; delayMs: number }> = [
-    { model: primaryModel, delayMs: 0 },
-  ];
-  if (primaryModel !== 'gemini-3.1-flash-lite') {
-    attempts.push({ model: 'gemini-3.1-flash-lite', delayMs: 150 });
-  } else {
-    attempts.push({ model: 'gemini-3.1-flash-lite', delayMs: 350 });
+  const secondaryModel =
+    primaryModel === 'gemini-4-hydrogen' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
+
+  let primaryError: unknown;
+  let secondaryError: unknown;
+
+  try {
+    const result = await fn(primaryModel);
+    return { result, modelUsed: primaryModel };
+  } catch (err) {
+    primaryError = err;
+    if (!isTransientError(err)) throw err;
   }
 
-  let lastError: unknown;
-  for (const attempt of attempts) {
-    if (attempt.delayMs > 0) await sleep(attempt.delayMs);
+  await sleep(60);
+  try {
+    const result = await fn(secondaryModel);
+    return { result, modelUsed: secondaryModel };
+  } catch (err) {
+    secondaryError = err;
+    if (!isTransientError(err)) throw err;
+  }
+
+  const retryModel = allowThirdRetry
+    ? !isDailyQuotaError(primaryError)
+      ? primaryModel
+      : !isDailyQuotaError(secondaryError)
+        ? secondaryModel
+        : null
+    : null;
+
+  if (retryModel) {
+    await sleep(180);
     try {
-      const result = await fn(attempt.model);
-      return { result, modelUsed: attempt.model };
+      const result = await fn(retryModel);
+      return { result, modelUsed: retryModel };
     } catch (err) {
-      lastError = err;
-      if (!isTransientError(err)) throw err;
+      if (retryModel === primaryModel) primaryError = err;
+      else secondaryError = err;
     }
   }
-  throw lastError;
+
+  throw primaryError || secondaryError;
+}
+
+function withWorkerTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`AI stream handshake timed out after ${ms}ms`));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+async function withGeminiStreamFallback(
+  primaryModel: string,
+  openStream: (modelToUse: string) => Promise<Response>,
+  allowThirdRetry = true,
+): Promise<{
+  reader: ReadableStreamDefaultReader<Uint8Array>;
+  firstValue?: Uint8Array;
+  modelUsed: string;
+}> {
+  const { result, modelUsed } = await withGeminiFallback(
+    primaryModel,
+    async (modelToUse) => {
+      const handshakeMs = modelToUse === 'gemini-4-hydrogen' ? 10000 : 7500;
+      return await withWorkerTimeout(
+        (async () => {
+          const streamRes = await openStream(modelToUse);
+          const reader = streamRes.body!.getReader();
+          const first = await reader.read();
+          if (!first.done && first.value) {
+            const preview = new TextDecoder().decode(first.value, { stream: true }).trim();
+            if (preview.startsWith('{') && preview.includes('"error"')) {
+              reader.cancel().catch(() => {});
+              throw new ApiError(503, 'GEMINI_STREAM_ERROR', preview);
+            }
+          }
+          return {
+            reader,
+            firstValue: first.done ? undefined : first.value,
+          };
+        })(),
+        handshakeMs,
+      );
+    },
+    allowThirdRetry,
+  );
+  return {
+    reader: result.reader,
+    firstValue: result.firstValue,
+    modelUsed,
+  };
 }
 
 interface GeminiCandidatePart {
@@ -422,8 +680,9 @@ async function callGeminiGenerateContent(
   env: WorkerEnv,
   model: string,
   payload: Record<string, unknown>,
+  explicitKey?: string,
 ): Promise<GeminiResponsePayload> {
-  const apiKey = env.GEMINI_API_KEY?.trim();
+  const apiKey = (explicitKey || getUsableGeminiKeys(env)[0] || '').trim();
   if (!apiKey) {
     throw new ApiError(
       503,
@@ -434,6 +693,7 @@ async function callGeminiGenerateContent(
 
   const res = await fetch(`${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
+    signal: AbortSignal.timeout(60000),
     headers: {
       'Content-Type': 'application/json',
       'x-goog-api-key': apiKey,
@@ -449,12 +709,37 @@ async function callGeminiGenerateContent(
   return JSON.parse(text) as GeminiResponsePayload;
 }
 
+async function runWithWorkerGeminiKeyRotation<T>(
+  env: WorkerEnv,
+  fn: (apiKey: string) => Promise<T>,
+): Promise<T> {
+  const keys = getUsableGeminiKeys(env);
+  if (keys.length === 0) {
+    throw new ApiError(
+      503,
+      'MISSING_API_KEY',
+      'GEMINI_API_KEY is not configured in Cloudflare Workers > Settings > Variables and Secrets.',
+    );
+  }
+  let lastError: unknown;
+  for (const key of keys) {
+    try {
+      return await fn(key);
+    } catch (err) {
+      lastError = err;
+      markGeminiKeyFailed(key, err);
+    }
+  }
+  throw lastError;
+}
+
 async function openGeminiStream(
   env: WorkerEnv,
   model: string,
   payload: Record<string, unknown>,
+  explicitKey?: string,
 ): Promise<Response> {
-  const apiKey = env.GEMINI_API_KEY?.trim();
+  const apiKey = (explicitKey || getUsableGeminiKeys(env)[0] || '').trim();
   if (!apiKey) {
     throw new ApiError(
       503,
@@ -467,6 +752,7 @@ async function openGeminiStream(
     `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
     {
       method: 'POST',
+      signal: AbortSignal.timeout(60000),
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': apiKey,
@@ -485,6 +771,350 @@ async function openGeminiStream(
     );
   }
   return res;
+}
+
+type UnifiedContentPart = {
+  text?: string;
+  inlineData?: { mimeType?: string; data?: string };
+  [key: string]: unknown;
+};
+
+type UnifiedContent =
+  | string
+  | { role?: string; parts?: UnifiedContentPart[] }
+  | Array<{ role?: string; parts?: UnifiedContentPart[] }>;
+
+interface UnifiedStreamChunk {
+  text?: string;
+  candidates?: GeminiCandidate[];
+}
+
+async function* geminiStreamToChunks(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  firstValue?: Uint8Array,
+): AsyncGenerator<UnifiedStreamChunk> {
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let pendingFirst = firstValue;
+  while (true) {
+    let value: Uint8Array | undefined;
+    let done = false;
+    if (pendingFirst) {
+      value = pendingFirst;
+      pendingFirst = undefined;
+    } else {
+      const next = await reader.read();
+      done = next.done;
+      value = next.value;
+    }
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split('\n');
+    buffer = lines.pop() || '';
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const jsonStr = line.slice(5).trim();
+      if (!jsonStr || jsonStr === '[DONE]') continue;
+      try {
+        const payload = JSON.parse(jsonStr) as GeminiResponsePayload;
+        yield {
+          text: extractTextFromPayload(payload),
+          candidates: payload.candidates,
+        };
+      } catch {
+        // Ignore partial chunk JSON
+      }
+    }
+  }
+}
+
+async function generateUnifiedTextWorker(
+  env: WorkerEnv,
+  opts: {
+    primaryModel?: string;
+    contents: UnifiedContent;
+    systemInstruction?: string;
+    thinkingLevel?: string;
+    jsonMode?: boolean;
+    responseSchema?: unknown;
+  },
+): Promise<{ text: string; modelUsed: string }> {
+  const targetModel = resolveModel(opts.primaryModel, env);
+  const openAiKeys = getUsableOpenAiKeys(getWorkerOpenAiKeys(env));
+  const geminiKeys = getUsableGeminiKeys(env);
+
+  const callGeminiWithKey = async (geminiModel: string, apiKey: string) => {
+    const payload = await callGeminiGenerateContent(
+      env,
+      geminiModel,
+      buildRestPayload({
+        contents: opts.contents,
+        systemInstruction: opts.systemInstruction,
+        generationConfig: {
+          ...buildThinkingConfig(geminiModel, opts.thinkingLevel),
+          ...(opts.jsonMode ? { responseMimeType: 'application/json' } : {}),
+          ...(opts.responseSchema ? { responseSchema: opts.responseSchema } : {}),
+        },
+      }),
+      apiKey,
+    );
+    return {
+      text: extractTextFromPayload(payload).trim(),
+      modelUsed: geminiModel,
+    };
+  };
+
+  const tryOpenAiPool = async (modelToUse: 'gpt-4o-mini' | 'gpt-4o') => {
+    let lastErr: unknown;
+    for (const key of openAiKeys) {
+      try {
+        return await callOpenAiChatCompletion({
+          apiKey: key,
+          model: modelToUse,
+          contents: opts.contents,
+          systemInstruction: opts.systemInstruction,
+          jsonMode: opts.jsonMode,
+          responseSchema: opts.responseSchema,
+        });
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr;
+  };
+
+  const tryGeminiPool = async (preferredModel: string, allowModelFallback: boolean) => {
+    let lastErr: unknown;
+    for (const key of geminiKeys) {
+      try {
+        if (allowModelFallback) {
+          const { result, modelUsed } = await withGeminiFallback(preferredModel, async (m) =>
+            (await callGeminiWithKey(m, key)).text,
+          );
+          return { text: result, modelUsed };
+        }
+        return await callGeminiWithKey(preferredModel, key);
+      } catch (err) {
+        lastErr = err;
+        markGeminiKeyFailed(key, err);
+      }
+    }
+    throw lastErr;
+  };
+
+  if (isOpenAiModel(targetModel)) {
+    let openAiError: unknown;
+    if (openAiKeys.length > 0) {
+      try {
+        return await tryOpenAiPool(resolveOpenAiModel(targetModel));
+      } catch (err) {
+        openAiError = err;
+      }
+    }
+
+    if (geminiKeys.length > 0) {
+      try {
+        return await tryGeminiPool('gemini-3.1-flash-lite', true);
+      } catch (geminiErr) {
+        if (openAiError && !isOpenAiAuthOrQuotaError(openAiError)) throw openAiError;
+        throw geminiErr;
+      }
+    }
+
+    throw (
+      openAiError ||
+      new ApiError(
+        503,
+        'MISSING_API_KEY',
+        'OPENAI_API_KEY is not configured in Cloudflare Workers > Settings > Variables and Secrets.',
+      )
+    );
+  }
+
+  let geminiError: unknown;
+  if (geminiKeys.length > 0) {
+    try {
+      return await tryGeminiPool(targetModel, geminiKeys.length === 1);
+    } catch (err) {
+      geminiError = err;
+    }
+  }
+
+  if (openAiKeys.length > 0) {
+    try {
+      return await tryOpenAiPool('gpt-4o-mini');
+    } catch (openAiFallbackErr) {
+      if (geminiKeys.length === 0) throw openAiFallbackErr;
+    }
+  }
+
+  if (geminiKeys.length > 1) {
+    return await tryGeminiPool(targetModel, true);
+  }
+
+  throw (
+    geminiError ||
+    new ApiError(
+      503,
+      'MISSING_API_KEY',
+      'OPENAI_API_KEY or GEMINI_API_KEY is not configured in Cloudflare Workers > Settings > Variables and Secrets.',
+    )
+  );
+}
+
+async function streamUnifiedChunksWorker(
+  env: WorkerEnv,
+  opts: {
+    primaryModel?: string;
+    contents: UnifiedContent;
+    systemInstruction?: string;
+    thinkingLevel?: string;
+  },
+): Promise<{ chunks: AsyncIterable<UnifiedStreamChunk>; modelUsed: string }> {
+  const targetModel = resolveModel(opts.primaryModel, env);
+  const openAiKeys = getUsableOpenAiKeys(getWorkerOpenAiKeys(env));
+  const geminiKeys = getUsableGeminiKeys(env);
+
+  const openGeminiForKey = (geminiModel: string, apiKey: string, overrideThinking?: string) =>
+    openGeminiStream(
+      env,
+      geminiModel,
+      buildRestPayload({
+        contents: opts.contents,
+        systemInstruction: opts.systemInstruction,
+        generationConfig: buildThinkingConfig(geminiModel, overrideThinking ?? opts.thinkingLevel),
+      }),
+      apiKey,
+    );
+
+  const tryOpenAiStreamPool = async (modelToUse: 'gpt-4o-mini' | 'gpt-4o') => {
+    let lastErr: unknown;
+    for (const key of openAiKeys) {
+      try {
+        return await openOpenAiChatStream({
+          apiKey: key,
+          model: modelToUse,
+          contents: opts.contents,
+          systemInstruction: opts.systemInstruction,
+        });
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr;
+  };
+
+  const tryGeminiStreamPool = async (
+    preferredModel: string,
+    allowModelFallback: boolean,
+    overrideThinking?: string,
+    allowThirdRetry = true,
+  ) => {
+    let lastErr: unknown;
+    for (const key of geminiKeys) {
+      try {
+        if (allowModelFallback) {
+          const { reader, firstValue, modelUsed } = await withGeminiStreamFallback(
+            preferredModel,
+            (m) => openGeminiForKey(m, key, overrideThinking),
+            allowThirdRetry,
+          );
+          return { chunks: geminiStreamToChunks(reader, firstValue), modelUsed };
+        }
+        const handshakeMs = preferredModel === 'gemini-4-hydrogen' ? 10000 : 7500;
+        return await withWorkerTimeout(
+          (async () => {
+            const streamRes = await openGeminiForKey(preferredModel, key, overrideThinking);
+            const reader = streamRes.body!.getReader();
+            const first = await reader.read();
+            if (!first.done && first.value) {
+              const preview = new TextDecoder().decode(first.value, { stream: true }).trim();
+              if (preview.startsWith('{') && preview.includes('"error"')) {
+                reader.cancel().catch(() => {});
+                throw new ApiError(503, 'GEMINI_STREAM_ERROR', preview);
+              }
+            }
+            return {
+              chunks: geminiStreamToChunks(reader, first.done ? undefined : first.value),
+              modelUsed: preferredModel,
+            };
+          })(),
+          handshakeMs,
+        );
+      } catch (err) {
+        lastErr = err;
+        markGeminiKeyFailed(key, err);
+      }
+    }
+    throw lastErr;
+  };
+
+  if (isOpenAiModel(targetModel)) {
+    let openAiError: unknown;
+    if (openAiKeys.length > 0) {
+      try {
+        return await tryOpenAiStreamPool(resolveOpenAiModel(targetModel));
+      } catch (err) {
+        openAiError = err;
+      }
+    }
+
+    if (geminiKeys.length > 0) {
+      try {
+        return await tryGeminiStreamPool(
+          'gemini-3.1-flash-lite',
+          true,
+          targetModel === 'gpt-4o-mini' ? 'MINIMAL' : opts.thinkingLevel,
+          false,
+        );
+      } catch (geminiErr) {
+        if (openAiError && !isOpenAiAuthOrQuotaError(openAiError)) throw openAiError;
+        throw geminiErr;
+      }
+    }
+
+    throw (
+      openAiError ||
+      new ApiError(
+        503,
+        'MISSING_API_KEY',
+        'OPENAI_API_KEY is not configured in Cloudflare Workers > Settings > Variables and Secrets.',
+      )
+    );
+  }
+
+  let geminiError: unknown;
+  if (geminiKeys.length > 0) {
+    try {
+      return await tryGeminiStreamPool(targetModel, geminiKeys.length === 1);
+    } catch (err) {
+      geminiError = err;
+    }
+  }
+
+  if (openAiKeys.length > 0) {
+    try {
+      return await tryOpenAiStreamPool('gpt-4o-mini');
+    } catch (openAiFallbackErr) {
+      if (geminiKeys.length === 0) throw openAiFallbackErr;
+    }
+  }
+
+  if (geminiKeys.length > 1) {
+    const fallbackModel =
+      targetModel === 'gemini-4-hydrogen' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
+    return await tryGeminiStreamPool(fallbackModel, false);
+  }
+
+  throw (
+    geminiError ||
+    new ApiError(
+      503,
+      'MISSING_API_KEY',
+      'OPENAI_API_KEY or GEMINI_API_KEY is not configured in Cloudflare Workers > Settings > Variables and Secrets.',
+    )
+  );
 }
 
 function parseGeminiJson<T = Record<string, unknown>>(rawText: string | undefined, fallback: T): T {
@@ -610,7 +1240,7 @@ function isSafePublicUrl(rawUrl: string): boolean {
   }
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 4200): Promise<Response> {
+async function fetchWithTimeout(url: string, timeoutMs = 2200): Promise<Response> {
   return fetch(url, {
     signal: AbortSignal.timeout(timeoutMs),
     headers: {
@@ -625,7 +1255,7 @@ async function searchBingRss(query: string, limit = 6): Promise<WebSearchItem[]>
   try {
     const res = await fetchWithTimeout(
       `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss&count=${limit}`,
-      4000,
+      2000,
     );
     if (!res.ok) return [];
     const xml = await res.text();
@@ -660,7 +1290,7 @@ async function searchGoogleNewsRss(query: string, lang = 'en', limit = 4): Promi
     const ceid = lang === 'ar' ? 'EG:ar' : 'US:en';
     const res = await fetchWithTimeout(
       `https://news.google.com/rss/search?q=${encodeURIComponent(query)}&hl=${hl}&gl=${lang === 'ar' ? 'EG' : 'US'}&ceid=${ceid}`,
-      3800,
+      2000,
     );
     if (!res.ok) return [];
     const xml = await res.text();
@@ -694,7 +1324,7 @@ async function searchWikipedia(query: string, lang = 'en'): Promise<WebSearchIte
   const tryWiki = async (wikiLang: string): Promise<WebSearchItem[]> => {
     try {
       const searchUrl = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=2`;
-      const res = await fetchWithTimeout(searchUrl, 3500);
+      const res = await fetchWithTimeout(searchUrl, 1600);
       if (!res.ok) return [];
       const data = (await res.json()) as {
         query?: { search?: Array<{ title: string; snippet?: string }> };
@@ -703,7 +1333,7 @@ async function searchWikipedia(query: string, lang = 'en'): Promise<WebSearchIte
       if (hits.length === 0) return [];
       const titles = hits.map((h) => h.title).join('|');
       const extractUrl = `https://${wikiLang}.wikipedia.org/w/api.php?action=query&titles=${encodeURIComponent(titles)}&prop=extracts&explaintext=true&exchars=1200&format=json`;
-      const exRes = await fetchWithTimeout(extractUrl, 3500);
+      const exRes = await fetchWithTimeout(extractUrl, 1600);
       const extractsMap = new Map<string, string>();
       if (exRes.ok) {
         const exData = (await exRes.json()) as {
@@ -733,7 +1363,7 @@ async function fetchSpecificUrlsContext(urls: string[]): Promise<WebSearchItem[]
   if (safeUrls.length === 0) return [];
   const settled = await Promise.allSettled(
     safeUrls.map(async (uri): Promise<WebSearchItem | null> => {
-      const res = await fetchWithTimeout(uri, 4000);
+      const res = await fetchWithTimeout(uri, 2200);
       if (!res.ok) return null;
       const html = await res.text();
       const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
@@ -929,7 +1559,10 @@ async function fetchSiteFromFirestore(slug: string): Promise<HostedSiteRecord | 
   const projectId = firebaseConfig.projectId;
   const apiKey = firebaseConfig.apiKey;
   if (!projectId || !apiKey) return null;
-  const dbId = firebaseConfig.firestoreDatabaseId || '(default)';
+  const dbId =
+    (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+    (firebaseJson as { firestore?: { database?: string } }).firestore?.database ||
+    '(default)';
   const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/${encodeURIComponent(dbId)}/documents/published_sites/${encodeURIComponent(slug)}?key=${encodeURIComponent(apiKey)}`;
 
   try {
@@ -1183,82 +1816,68 @@ async function generateResearchedDocumentSpec(
     ? `\n\nLive Web Research Findings for "${searchBundle.searchQuery}":\n${searchBundle.contextText}`
     : '';
   const extraContext = contextText ? `\n\nAdditional Reference Context:\n${contextText.slice(0, 12000)}` : '';
-  const userPrompt = `Topic: ${prompt.trim()}\nTarget sections: ${sectionTarget}\nFormat: ${format}\nLanguage: ${language || 'auto'}${researchBlock}${extraContext}`;
+  const userPrompt = `Topic: ${prompt.trim()}\nTarget sections: ${sectionTarget}\nFormat: ${format}${researchBlock}${extraContext}`;
 
-  const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-    callGeminiGenerateContent(
-      env,
-      m,
-      buildRestPayload({
-        contents: userPrompt,
-        systemInstruction:
-          'You are LUNA Document Studio. Author a factual, publication-ready document grounded in the provided live web research findings. You MUST populate title, subtitle, docType, executiveSummary, and at least 4 rich sections (each with heading, 2+ sentence body, and 3-5 informative bullets; add a table or numeric chart series when helpful).',
-        generationConfig: {
-          ...buildThinkingConfig(m, 'MINIMAL'),
-          responseMimeType: 'application/json',
-          responseSchema: {
+  const { text } = await generateUnifiedTextWorker(env, {
+    primaryModel: getDefaultInternalModel(env),
+    contents: userPrompt,
+    systemInstruction:
+      'You are LUNA Document Studio. Author a factual, publication-ready document grounded in the provided live web research findings. Automatically write the entire document (title, subtitle, docType, executiveSummary, headings, body, bullets, tables, and chart labels) in the exact same language as the Topic prompt. You MUST populate title, subtitle, docType, executiveSummary, and at least 4 rich sections (each with heading, 2+ sentence body, and 3-5 informative bullets; add a table or numeric chart series when helpful).',
+    thinkingLevel: 'MINIMAL',
+    jsonMode: true,
+    responseSchema: {
+      type: 'OBJECT',
+      required: ['title', 'subtitle', 'docType', 'executiveSummary', 'sections'],
+      properties: {
+        title: { type: 'STRING' },
+        subtitle: { type: 'STRING' },
+        docType: { type: 'STRING' },
+        executiveSummary: { type: 'STRING' },
+        sections: {
+          type: 'ARRAY',
+          items: {
             type: 'OBJECT',
-            required: ['title', 'subtitle', 'docType', 'executiveSummary', 'sections'],
+            required: ['heading', 'body', 'bullets'],
             properties: {
-              title: { type: 'STRING' },
-              subtitle: { type: 'STRING' },
-              docType: { type: 'STRING' },
-              executiveSummary: { type: 'STRING' },
-              sections: {
-                type: 'ARRAY',
-                items: {
-                  type: 'OBJECT',
-                  required: ['heading', 'body', 'bullets'],
-                  properties: {
-                    heading: { type: 'STRING' },
-                    body: { type: 'STRING' },
-                    bullets: { type: 'ARRAY', items: { type: 'STRING' } },
-                    table: {
-                      type: 'OBJECT',
-                      properties: {
-                        headers: { type: 'ARRAY', items: { type: 'STRING' } },
-                        rows: { type: 'ARRAY', items: { type: 'ARRAY', items: { type: 'STRING' } } },
-                      },
-                    },
-                    chart: {
-                      type: 'OBJECT',
-                      properties: {
-                        title: { type: 'STRING' },
-                        labels: { type: 'ARRAY', items: { type: 'STRING' } },
-                        values: { type: 'ARRAY', items: { type: 'NUMBER' } },
-                        unit: { type: 'STRING' },
-                      },
-                    },
-                  },
+              heading: { type: 'STRING' },
+              body: { type: 'STRING' },
+              bullets: { type: 'ARRAY', items: { type: 'STRING' } },
+              table: {
+                type: 'OBJECT',
+                properties: {
+                  headers: { type: 'ARRAY', items: { type: 'STRING' } },
+                  rows: { type: 'ARRAY', items: { type: 'ARRAY', items: { type: 'STRING' } } },
+                },
+              },
+              chart: {
+                type: 'OBJECT',
+                properties: {
+                  title: { type: 'STRING' },
+                  labels: { type: 'ARRAY', items: { type: 'STRING' } },
+                  values: { type: 'ARRAY', items: { type: 'NUMBER' } },
+                  unit: { type: 'STRING' },
                 },
               },
             },
           },
         },
-      }),
-    ),
-  );
+      },
+    },
+  });
 
-  let docSpec = parseGeminiJson<DocumentSpec>(extractTextFromPayload(response), {
+  let docSpec = parseGeminiJson<DocumentSpec>(text, {
     title: prompt.trim().slice(0, 80),
     sections: [],
   });
 
   if (!Array.isArray(docSpec.sections) || docSpec.sections.length === 0) {
-    const { result: retryRes } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      callGeminiGenerateContent(
-        env,
-        m,
-        buildRestPayload({
-          contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, docType, executiveSummary, sections (array of ${sectionTarget} objects each having heading, body, bullets array).`,
-          generationConfig: {
-            responseMimeType: 'application/json',
-            ...buildThinkingConfig(m, 'MINIMAL'),
-          },
-        }),
-      ),
-    );
-    const retried = parseGeminiJson<DocumentSpec>(extractTextFromPayload(retryRes), docSpec);
+    const { text: retryText } = await generateUnifiedTextWorker(env, {
+      primaryModel: getDefaultInternalModel(env),
+      contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, docType, executiveSummary, sections (array of ${sectionTarget} objects each having heading, body, bullets array).`,
+      thinkingLevel: 'MINIMAL',
+      jsonMode: true,
+    });
+    const retried = parseGeminiJson<DocumentSpec>(retryText, docSpec);
     if (Array.isArray(retried.sections) && retried.sections.length > 0) docSpec = retried;
   }
 
@@ -1287,7 +1906,7 @@ async function generateResearchedDocumentSpec(
     }
   }
 
-  docSpec.language = language || 'en';
+  docSpec.language = /[\u0600-\u06FF]/.test(`${docSpec.title || ''} ${prompt}`) ? 'ar' : 'en';
   docSpec = appendSourcesToDocument(docSpec, searchBundle.sources, docSpec.language);
 
   return {
@@ -1321,102 +1940,88 @@ async function generateResearchedPresentationSpec(
 ): Promise<{ presentation: PresentationSpec; sources: Array<{ title: string; uri: string }>; searchQuery: string }> {
   const count = Math.min(18, Math.max(4, Number(slideCount || 7)));
   const searchBundle = useWebSearch
-    ? await performLiveWebSearch(topic, language || 'auto')
+    ? await performLiveWebSearch(topic, detectPromptLanguage(topic))
     : { searchQuery: '', items: [], sources: [], contextText: '' };
 
   const researchBlock = searchBundle.contextText
     ? `\n\nLive Web Research Findings for "${searchBundle.searchQuery}":\n${searchBundle.contextText}`
     : '';
   const extraContext = contextText ? `\n\nAdditional Reference Context:\n${contextText.slice(0, 12000)}` : '';
-  const userPrompt = `Topic: ${topic.trim()}\nAudience: ${audience || 'General & Executive Audience'}\nObjective: ${objective || 'Inform, align, and inspire action'}\nSlide Count: ${count}\nTheme: ${theme || 'modern'}\nLanguage: ${language || 'auto'}${researchBlock}${extraContext}`;
+  const userPrompt = `Topic: ${topic.trim()}\nAudience: ${audience || 'General & Executive Audience'}\nObjective: ${objective || 'Inform, align, and inspire action'}\nSlide Count: ${count}\nTheme: ${theme || 'modern'}${researchBlock}${extraContext}`;
 
-  const { result: response } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-    callGeminiGenerateContent(
-      env,
-      m,
-      buildRestPayload({
-        contents: userPrompt,
-        systemInstruction:
-          'You are LUNA Presentation Studio. Plan a visually diverse, factual, executive-grade slide deck grounded in the provided live web research findings. You MUST populate title, subtitle, audience, objective, and the requested slides array using varied layouts (cover, agenda, two-column, comparison, timeline, chart-data, metrics, conclusion) with crisp bullets and speakerNotes on every slide.',
-        generationConfig: {
-          ...buildThinkingConfig(m, 'MINIMAL'),
-          responseMimeType: 'application/json',
-          responseSchema: {
+  const { text } = await generateUnifiedTextWorker(env, {
+    primaryModel: getDefaultInternalModel(env),
+    contents: userPrompt,
+    systemInstruction:
+      'You are LUNA Presentation Studio. Plan a visually diverse, factual, executive-grade slide deck grounded in the provided live web research findings. Automatically write all slide titles, subtitles, bullets, metrics, and speakerNotes in the exact same language as the Topic prompt. You MUST populate title, subtitle, audience, objective, and the requested slides array using varied layouts (cover, agenda, two-column, comparison, timeline, chart-data, metrics, conclusion) with crisp bullets and speakerNotes on every slide.',
+    thinkingLevel: 'MINIMAL',
+    jsonMode: true,
+    responseSchema: {
+      type: 'OBJECT',
+      required: ['title', 'subtitle', 'audience', 'objective', 'slides'],
+      properties: {
+        title: { type: 'STRING' },
+        subtitle: { type: 'STRING' },
+        audience: { type: 'STRING' },
+        objective: { type: 'STRING' },
+        slides: {
+          type: 'ARRAY',
+          items: {
             type: 'OBJECT',
-            required: ['title', 'subtitle', 'audience', 'objective', 'slides'],
+            required: ['id', 'layout', 'title', 'bullets', 'speakerNotes'],
             properties: {
+              id: { type: 'STRING' },
+              layout: { type: 'STRING' },
               title: { type: 'STRING' },
               subtitle: { type: 'STRING' },
-              audience: { type: 'STRING' },
-              objective: { type: 'STRING' },
-              slides: {
+              bullets: { type: 'ARRAY', items: { type: 'STRING' } },
+              leftTitle: { type: 'STRING' },
+              leftPoints: { type: 'ARRAY', items: { type: 'STRING' } },
+              rightTitle: { type: 'STRING' },
+              rightPoints: { type: 'ARRAY', items: { type: 'STRING' } },
+              metrics: {
                 type: 'ARRAY',
                 items: {
                   type: 'OBJECT',
-                  required: ['id', 'layout', 'title', 'bullets', 'speakerNotes'],
                   properties: {
-                    id: { type: 'STRING' },
-                    layout: { type: 'STRING' },
-                    title: { type: 'STRING' },
-                    subtitle: { type: 'STRING' },
-                    bullets: { type: 'ARRAY', items: { type: 'STRING' } },
-                    leftTitle: { type: 'STRING' },
-                    leftPoints: { type: 'ARRAY', items: { type: 'STRING' } },
-                    rightTitle: { type: 'STRING' },
-                    rightPoints: { type: 'ARRAY', items: { type: 'STRING' } },
-                    metrics: {
-                      type: 'ARRAY',
-                      items: {
-                        type: 'OBJECT',
-                        properties: {
-                          label: { type: 'STRING' },
-                          value: { type: 'STRING' },
-                          note: { type: 'STRING' },
-                        },
-                      },
-                    },
-                    chart: {
-                      type: 'OBJECT',
-                      properties: {
-                        title: { type: 'STRING' },
-                        type: { type: 'STRING' },
-                        labels: { type: 'ARRAY', items: { type: 'STRING' } },
-                        values: { type: 'ARRAY', items: { type: 'NUMBER' } },
-                      },
-                    },
-                    visualNote: { type: 'STRING' },
-                    speakerNotes: { type: 'STRING' },
+                    label: { type: 'STRING' },
+                    value: { type: 'STRING' },
+                    note: { type: 'STRING' },
                   },
                 },
               },
+              chart: {
+                type: 'OBJECT',
+                properties: {
+                  title: { type: 'STRING' },
+                  type: { type: 'STRING' },
+                  labels: { type: 'ARRAY', items: { type: 'STRING' } },
+                  values: { type: 'ARRAY', items: { type: 'NUMBER' } },
+                },
+              },
+              visualNote: { type: 'STRING' },
+              speakerNotes: { type: 'STRING' },
             },
           },
         },
-      }),
-    ),
-  );
+      },
+    },
+  });
 
-  let deck = parseGeminiJson<PresentationSpec>(extractTextFromPayload(response), {
+  let deck = parseGeminiJson<PresentationSpec>(text, {
     title: topic.trim().slice(0, 80),
     theme: theme || 'modern',
     slides: [],
   });
 
   if (!Array.isArray(deck.slides) || deck.slides.length === 0) {
-    const { result: retryRes } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-      callGeminiGenerateContent(
-        env,
-        m,
-        buildRestPayload({
-          contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, audience, objective, slides (array of ${count} objects each having id, layout, title, bullets array, speakerNotes).`,
-          generationConfig: {
-            responseMimeType: 'application/json',
-            ...buildThinkingConfig(m, 'MINIMAL'),
-          },
-        }),
-      ),
-    );
-    const retried = parseGeminiJson<PresentationSpec>(extractTextFromPayload(retryRes), deck);
+    const { text: retryText } = await generateUnifiedTextWorker(env, {
+      primaryModel: getDefaultInternalModel(env),
+      contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, audience, objective, slides (array of ${count} objects each having id, layout, title, bullets array, speakerNotes).`,
+      thinkingLevel: 'MINIMAL',
+      jsonMode: true,
+    });
+    const retried = parseGeminiJson<PresentationSpec>(retryText, deck);
     if (Array.isArray(retried.slides) && retried.slides.length > 0) deck = retried;
   }
 
@@ -1434,7 +2039,7 @@ async function generateResearchedPresentationSpec(
   }
 
   deck.theme = theme || 'modern';
-  deck.language = language || 'en';
+  deck.language = /[\u0600-\u06FF]/.test(`${deck.title || ''} ${topic}`) ? 'ar' : 'en';
   deck = appendSourcesToPresentation(deck, searchBundle.sources, deck.language);
 
   return {
@@ -1805,14 +2410,16 @@ function createGeminiSseResponse({
   initialCitations = [],
   stageMessages = [],
 }: {
-  upstreamStream: () => Promise<{ streamRes: Response; modelUsed: string }>;
+  upstreamStream: () => Promise<{
+    chunks: AsyncIterable<UnifiedStreamChunk>;
+    modelUsed: string;
+  }>;
   modelUsed?: string;
   mode: 'chat' | 'research';
   initialCitations?: Array<{ title: string; uri: string }>;
   stageMessages?: string[];
 }): Response {
   const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
 
   const readable = new ReadableStream({
     async start(controller) {
@@ -1825,41 +2432,22 @@ function createGeminiSseResponse({
           writeEvent({ type: 'stage', stage });
         }
 
-        const { streamRes, modelUsed: finalModel } = await upstreamStream();
-        const reader = streamRes.body!.getReader();
+        const { chunks, modelUsed: finalModel } = await upstreamStream();
         const citationsMap = new Map<string, { title: string; uri: string }>(
           initialCitations.map((c) => [c.uri, c]),
         );
 
-        let buffer = '';
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const lines = buffer.split('\n');
-          buffer = lines.pop() || '';
-
-          for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line.startsWith('data:')) continue;
-            const jsonStr = line.slice(5).trim();
-            if (!jsonStr || jsonStr === '[DONE]') continue;
-            try {
-              const payload = JSON.parse(jsonStr) as GeminiResponsePayload;
-              const text = extractTextFromPayload(payload);
-              const groundingChunks = payload.candidates?.[0]?.groundingMetadata?.groundingChunks;
-              if (Array.isArray(groundingChunks)) {
-                for (const gc of groundingChunks) {
-                  if (gc.web?.uri) {
-                    citationsMap.set(gc.web.uri, { title: gc.web.title || gc.web.uri, uri: gc.web.uri });
-                  }
-                }
+        for await (const chunk of chunks) {
+          const text = chunk.text || '';
+          const groundingChunks = chunk.candidates?.[0]?.groundingMetadata?.groundingChunks;
+          if (Array.isArray(groundingChunks)) {
+            for (const gc of groundingChunks) {
+              if (gc.web?.uri) {
+                citationsMap.set(gc.web.uri, { title: gc.web.title || gc.web.uri, uri: gc.web.uri });
               }
-              if (text) writeEvent({ type: 'chunk', text });
-            } catch {
-              // Ignore partial chunk JSON
             }
           }
+          if (text) writeEvent({ type: 'chunk', text });
         }
 
         if (mode === 'chat') {
@@ -1885,6 +2473,7 @@ function createGeminiSseResponse({
     headers: {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
+      'X-Accel-Buffering': 'no',
     },
   });
 }
@@ -1895,7 +2484,7 @@ async function getLunaLogoBytes(env: WorkerEnv, origin: string): Promise<Uint8Ar
   if (cachedLogoBytes !== undefined) return cachedLogoBytes;
   try {
     const assetRes = await env.ASSETS.fetch(
-      new Request(`${origin}/assets/aistudio/image_a7b9ab2_ec3b84c0.jpg`),
+      new Request(`${origin}/assets/aistudio/image_dd082bb5.png`),
     );
     if (!assetRes.ok) {
       cachedLogoBytes = null;
@@ -1972,7 +2561,8 @@ export default {
           ok: true,
           service: 'LUNA AI Platform',
           runtime: 'cloudflare-workers',
-          geminiConfigured: Boolean(env.GEMINI_API_KEY?.trim()),
+          geminiConfigured: hasUsableGeminiKey(env),
+          openaiConfigured: hasUsableOpenAiKey(env),
           timestamp: new Date().toISOString(),
           models: SUPPORTED_MODELS,
         });
@@ -2010,7 +2600,7 @@ export default {
           return jsonResponse({ error: 'Messages array is required.' }, 400);
         }
 
-        const selectedModel = resolveModel(body.model);
+        const selectedModel = resolveModel(body.model, env);
         const styleDirective =
           body.responseStyle === 'concise'
             ? 'Be crisp, direct, and concise.'
@@ -2021,9 +2611,7 @@ export default {
                 : 'Balance clarity, thoroughness, and readability.';
 
         const langDirective =
-          body.language && body.language !== 'auto'
-            ? `Respond in language code "${body.language}" unless the user explicitly writes in or requests another language.`
-            : 'Automatically detect the user language and respond fluently in the exact same language (including proper RTL Arabic when Arabic is used).';
+          'Automatically detect the exact language of the user\'s latest question or message and respond completely in that exact same language (including proper RTL Arabic when Arabic is used), without following app UI settings unless the user explicitly asks to translate or answer in a different language.';
 
         const systemInstruction = [
           'You are LUNA AI ("Intelligence Without Limits"), a flagship unified AI operating platform.',
@@ -2033,9 +2621,10 @@ export default {
           'Be accurate, honest about uncertainty, and never fabricate citations.',
         ].join(' ');
 
-        const contents = body.messages.map((m, idx) => {
+        const recentMessages = body.messages.slice(-24);
+        const contents = recentMessages.map((m, idx) => {
           const parts: Array<Record<string, unknown>> = [];
-          const isLastUser = idx === body.messages!.length - 1 && m.role === 'user';
+          const isLastUser = idx === recentMessages.length - 1 && m.role === 'user';
           if (isLastUser && Array.isArray(body.attachments)) {
             for (const att of body.attachments.slice(0, 5)) {
               if (att.textContent) {
@@ -2054,7 +2643,10 @@ export default {
         if (body.useSearch) {
           const lastUserMsg = [...body.messages].reverse().find((m) => m.role === 'user')?.content || '';
           if (lastUserMsg.trim()) {
-            const searchBundle = await performLiveWebSearch(lastUserMsg, body.language || 'auto');
+            const searchBundle = await performLiveWebSearch(
+              lastUserMsg,
+              detectPromptLanguage(lastUserMsg),
+            );
             if (searchBundle.contextText) {
               searchCitations = searchBundle.sources;
               finalContents = contents.map((item, idx) =>
@@ -2077,20 +2669,13 @@ export default {
         return createGeminiSseResponse({
           mode: 'chat',
           initialCitations: searchCitations,
-          upstreamStream: async () => {
-            const { result: streamRes, modelUsed } = await withGeminiFallback(selectedModel, (m) =>
-              openGeminiStream(
-                env,
-                m,
-                buildRestPayload({
-                  contents: finalContents,
-                  systemInstruction,
-                  generationConfig: buildThinkingConfig(m, body.thinkingLevel),
-                }),
-              ),
-            );
-            return { streamRes, modelUsed };
-          },
+          upstreamStream: () =>
+            streamUnifiedChunksWorker(env, {
+              primaryModel: selectedModel,
+              contents: finalContents,
+              systemInstruction,
+              thinkingLevel: body.thinkingLevel,
+            }),
         });
       }
 
@@ -2100,19 +2685,36 @@ export default {
           const { task, content } = await readJsonBody<{ task?: string; content?: string }>(req);
           if (!content) return jsonResponse({ error: 'Content is required.' }, 400);
           const prompt =
-            task === 'rewrite_slide_text'
-              ? `Rewrite and elevate the following presentation slide text to be crisp, executive-ready, and persuasive. Return only the improved text:\n\n${content}`
-              : task === 'speaker_notes'
-                ? `Write natural, insightful presenter speaker notes (120-180 words) for a slide containing:\n\n${content}`
-                : content;
-          const { result } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-            callGeminiGenerateContent(
-              env,
-              m,
-              buildRestPayload({ contents: prompt, generationConfig: buildThinkingConfig(m, 'MINIMAL') }),
-            ),
-          );
-          return jsonResponse({ result: extractTextFromPayload(result).trim() });
+            task === 'chat_title'
+              ? `Summarize the main theme of this conversation into a concise, descriptive 3 to 6 word chat title.
+Rules:
+- Write the title in the EXACT same language as the conversation.
+- Capture the core topic or goal (ignore greetings like "hi" or "hello").
+- Return ONLY the plain title text with no quotes, markdown, emojis, or trailing punctuation.
+
+Conversation:
+${content.slice(0, 3000)}`
+              : task === 'rewrite_slide_text'
+                ? `Rewrite and elevate the following presentation slide text to be crisp, executive-ready, and persuasive. Return only the improved text:\n\n${content}`
+                : task === 'speaker_notes'
+                  ? `Write natural, insightful presenter speaker notes (120-180 words) for a slide containing:\n\n${content}`
+                  : content;
+          const { text } = await generateUnifiedTextWorker(env, {
+            primaryModel: getDefaultInternalModel(env),
+            contents: prompt,
+            thinkingLevel: 'MINIMAL',
+          });
+          const result =
+            task === 'chat_title'
+              ? text
+                  .split('\n')[0]
+                  .replace(/^(title|subject|topic)\s*:\s*/i, '')
+                  .replace(/^["'`«»#*•\-\s]+|["'`«»#*.\s]+$/g, '')
+                  .replace(/\s+/g, ' ')
+                  .trim()
+                  .slice(0, 80)
+              : text;
+          return jsonResponse({ result });
         } catch (err) {
           const formatted = formatGeminiError(err);
           return jsonResponse({ error: formatted.message }, formatted.status);
@@ -2133,9 +2735,7 @@ export default {
         }
 
         const langInstruction =
-          body.language && body.language !== 'auto'
-            ? `Write the research output in language "${body.language}".`
-            : 'Respond in the same language as the research query.';
+          'Automatically detect the language of the research query and write the entire research output in that exact same language (unless the query explicitly asks for another language).';
         const modeDirective =
           body.mode === 'quick'
             ? 'Provide a fast, accurate, cited summary answering the query directly.'
@@ -2149,7 +2749,7 @@ export default {
 
         const webBundle = await performLiveWebSearch(
           body.query.trim(),
-          body.language || 'auto',
+          detectPromptLanguage(body.query),
           Array.isArray(body.urls) ? body.urls.slice(0, 6) : [],
         );
         const groundedPrompt = [
@@ -2167,20 +2767,13 @@ export default {
             'Searching live web sources and extracting verified references...',
             `Analyzing ${webBundle.sources.length} live web sources and synthesizing findings...`,
           ],
-          upstreamStream: async () => {
-            const { result: streamRes, modelUsed } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-              openGeminiStream(
-                env,
-                m,
-                buildRestPayload({
-                  contents: groundedPrompt,
-                  systemInstruction: `You are LUNA Deep Research Agent. ${langInstruction} ${modeDirective} Base claims on the provided live web sources, cite source titles/URLs inline where appropriate, and explicitly distinguish verified evidence from uncertain claims.`,
-                  generationConfig: buildThinkingConfig(m, body.mode === 'quick' ? 'MINIMAL' : 'LOW'),
-                }),
-              ),
-            );
-            return { streamRes, modelUsed };
-          },
+          upstreamStream: () =>
+            streamUnifiedChunksWorker(env, {
+              primaryModel: getDefaultInternalModel(env),
+              contents: groundedPrompt,
+              systemInstruction: `You are LUNA Deep Research Agent. ${langInstruction} ${modeDirective} Base claims on the provided live web sources, cite source titles/URLs inline where appropriate, and explicitly distinguish verified evidence from uncertain claims.`,
+              thinkingLevel: body.mode === 'quick' ? 'MINIMAL' : 'LOW',
+            }),
         });
       }
 
@@ -2194,47 +2787,40 @@ export default {
           }>(req);
           if (!objective || !objective.trim()) return jsonResponse({ error: 'Objective is required.' }, 400);
 
-          const { result } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-            callGeminiGenerateContent(
-              env,
-              m,
-              buildRestPayload({
-                contents: `Objective: ${objective.trim()}\nAdditional Context: ${context || 'None'}\nLanguage: ${language || 'en'}`,
-                systemInstruction:
-                  'You are LUNA Planning Mode. Break complex objectives into 4 to 8 clear, ordered, actionable tasks with tools, dependencies, and concise reasoning summaries. Always populate every required JSON field including tasks.',
-                generationConfig: {
-                  ...buildThinkingConfig(m, 'LOW'),
-                  responseMimeType: 'application/json',
-                  responseSchema: {
+          const { text } = await generateUnifiedTextWorker(env, {
+            primaryModel: getDefaultInternalModel(env),
+            contents: `Objective: ${objective.trim()}\nAdditional Context: ${context || 'None'}`,
+            systemInstruction:
+              'You are LUNA Planning Mode. Break complex objectives into 4 to 8 clear, ordered, actionable tasks with tools, dependencies, and concise reasoning summaries. Always populate every required JSON field including tasks. Automatically write all fields (title, objective, reasoningSummary, requirements, task titles, and task descriptions) in the exact same language as the user Objective.',
+            thinkingLevel: 'LOW',
+            jsonMode: true,
+            responseSchema: {
+              type: 'OBJECT',
+              required: ['title', 'objective', 'reasoningSummary', 'requirements', 'tasks'],
+              properties: {
+                title: { type: 'STRING' },
+                objective: { type: 'STRING' },
+                reasoningSummary: { type: 'STRING' },
+                requirements: { type: 'ARRAY', items: { type: 'STRING' } },
+                tasks: {
+                  type: 'ARRAY',
+                  items: {
                     type: 'OBJECT',
-                    required: ['title', 'objective', 'reasoningSummary', 'requirements', 'tasks'],
+                    required: ['id', 'title', 'description', 'tool'],
                     properties: {
+                      id: { type: 'STRING' },
                       title: { type: 'STRING' },
-                      objective: { type: 'STRING' },
-                      reasoningSummary: { type: 'STRING' },
-                      requirements: { type: 'ARRAY', items: { type: 'STRING' } },
-                      tasks: {
-                        type: 'ARRAY',
-                        items: {
-                          type: 'OBJECT',
-                          required: ['id', 'title', 'description', 'tool'],
-                          properties: {
-                            id: { type: 'STRING' },
-                            title: { type: 'STRING' },
-                            description: { type: 'STRING' },
-                            tool: { type: 'STRING' },
-                            dependsOn: { type: 'ARRAY', items: { type: 'STRING' } },
-                          },
-                        },
-                      },
+                      description: { type: 'STRING' },
+                      tool: { type: 'STRING' },
+                      dependsOn: { type: 'ARRAY', items: { type: 'STRING' } },
                     },
                   },
                 },
-              }),
-            ),
-          );
+              },
+            },
+          });
 
-          const plan = parseGeminiJson(extractTextFromPayload(result), {
+          const plan = parseGeminiJson(text, {
             title: objective.trim().slice(0, 80),
             objective: objective.trim(),
             reasoningSummary: '',
@@ -2269,22 +2855,21 @@ export default {
             `${task.tool || ''} ${task.title} ${task.description}`,
           );
           const webBundle = useWeb
-            ? await performLiveWebSearch(`${objective || ''} ${task.title}`, language || 'en')
+            ? await performLiveWebSearch(
+                `${objective || ''} ${task.title}`,
+                detectPromptLanguage(`${objective || ''} ${task.title}`),
+              )
             : null;
 
-          const { result } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-            callGeminiGenerateContent(
-              env,
-              m,
-              buildRestPayload({
-                contents: `Overall Objective: ${objective || ''}\nPrior Completed Steps:\n${priorContext}\n${webBundle?.contextText ? `\nLive Web Search Context:\n${webBundle.contextText}\n` : ''}\nExecute Current Task:\nTitle: ${task.title}\nInstructions: ${task.description}`,
-                systemInstruction: `You are executing an approved step in LUNA Planning Mode. Produce concrete, verifiable deliverables in clear Markdown. Respond in language "${language || 'en'}".`,
-                generationConfig: buildThinkingConfig(m, 'LOW'),
-              }),
-            ),
-          );
+          const { text } = await generateUnifiedTextWorker(env, {
+            primaryModel: getDefaultInternalModel(env),
+            contents: `Overall Objective: ${objective || ''}\nPrior Completed Steps:\n${priorContext}\n${webBundle?.contextText ? `\nLive Web Search Context:\n${webBundle.contextText}\n` : ''}\nExecute Current Task:\nTitle: ${task.title}\nInstructions: ${task.description}`,
+            systemInstruction:
+              'You are executing an approved step in LUNA Planning Mode. Produce concrete, verifiable deliverables in clear Markdown. Automatically respond in the exact same language as the overall objective and task instructions.',
+            thinkingLevel: 'LOW',
+          });
           return jsonResponse({
-            output: extractTextFromPayload(result).trim(),
+            output: text,
             citations: webBundle?.sources || [],
           });
         } catch (err) {
@@ -2311,47 +2896,40 @@ export default {
                 .join('\n\n')
             : 'Empty workspace.';
 
-          const { result } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-            callGeminiGenerateContent(
-              env,
-              m,
-              buildRestPayload({
-                contents: `Project: ${projectName || 'LUNA Workspace'}\nMode: ${actionMode || 'build'}\nUser Request: ${prompt.trim()}\n\nCurrent Files:\n${projectContext}`,
-                systemInstruction:
-                  'You are LUNA Coding Agent (Codex-style autonomous software engineer). Inspect the project files, create a clear development plan, and generate complete, production-ready code changes. Include runnable JavaScript test/entry files when helpful.',
-                generationConfig: {
-                  ...buildThinkingConfig(m, 'LOW'),
-                  responseMimeType: 'application/json',
-                  responseSchema: {
+          const { text } = await generateUnifiedTextWorker(env, {
+            primaryModel: getDefaultInternalModel(env),
+            contents: `Project: ${projectName || 'LUNA Workspace'}\nMode: ${actionMode || 'build'}\nUser Request: ${prompt.trim()}\n\nCurrent Files:\n${projectContext}`,
+            systemInstruction:
+              'You are LUNA Coding Agent (Codex-style autonomous software engineer). Inspect the project files, create a clear development plan, and generate complete, production-ready code changes. Include runnable JavaScript test/entry files when helpful. Write the plan, summary, and explanations in the exact same language as the user prompt.',
+            thinkingLevel: 'LOW',
+            jsonMode: true,
+            responseSchema: {
+              type: 'OBJECT',
+              required: ['plan', 'summary', 'fileChanges'],
+              properties: {
+                plan: { type: 'ARRAY', items: { type: 'STRING' } },
+                summary: { type: 'STRING' },
+                gitCommitMessage: { type: 'STRING' },
+                entryPreviewPath: { type: 'STRING' },
+                fileChanges: {
+                  type: 'ARRAY',
+                  items: {
                     type: 'OBJECT',
-                    required: ['plan', 'summary', 'fileChanges'],
                     properties: {
-                      plan: { type: 'ARRAY', items: { type: 'STRING' } },
-                      summary: { type: 'STRING' },
-                      gitCommitMessage: { type: 'STRING' },
-                      entryPreviewPath: { type: 'STRING' },
-                      fileChanges: {
-                        type: 'ARRAY',
-                        items: {
-                          type: 'OBJECT',
-                          properties: {
-                            path: { type: 'STRING' },
-                            language: { type: 'STRING' },
-                            action: { type: 'STRING' },
-                            explanation: { type: 'STRING' },
-                            content: { type: 'STRING' },
-                          },
-                        },
-                      },
+                      path: { type: 'STRING' },
+                      language: { type: 'STRING' },
+                      action: { type: 'STRING' },
+                      explanation: { type: 'STRING' },
+                      content: { type: 'STRING' },
                     },
                   },
                 },
-              }),
-            ),
-          );
+              },
+            },
+          });
 
           return jsonResponse(
-            parseGeminiJson(extractTextFromPayload(result), {
+            parseGeminiJson(text, {
               plan: [],
               summary: 'No changes generated.',
               fileChanges: [],
@@ -2386,7 +2964,7 @@ export default {
           const shouldSearch = useWebSearch !== false;
           const [searchBundle, webImages] = await Promise.all([
             shouldSearch
-              ? performLiveWebSearch(`${brandName || ''} ${prompt}`, language || 'auto')
+              ? performLiveWebSearch(`${brandName || ''} ${prompt}`, detectPromptLanguage(prompt))
               : Promise.resolve({ searchQuery: '', items: [], sources: [], contextText: '' }),
             shouldSearch
               ? searchWebImages(`${brandName || ''} ${prompt}`, 5).catch(() => [])
@@ -2420,46 +2998,39 @@ Return valid JSON matching the schema with:
   6. "app.js" (interactive mobile nav toggle, active nav link highlight, service/pricing toggle or filter, and contact form submit handler without window.alert)
 CRITICAL RULES:
 - Every HTML page MUST reference relative assets: <link rel="stylesheet" href="styles.css" /> and <script src="app.js" defer></script>, and link between pages with relative hrefs ("index.html", "about.html", "services.html", "contact.html").
-- Language: ${language && language !== 'auto' ? language : 'match prompt language (default English)'}.`;
+- Language: automatically match the exact language of the user's Website Brief/prompt across all page copy, headings, navigation, and metadata (set HTML dir="rtl" when Arabic/RTL is used).`;
 
           const userPrompt = `Build a full ${siteType || 'Business'} website.\nBrand Name: ${brandName?.trim() || 'Choose an authentic brand name'}\nDesired .com Domain: ${cleanDomain || 'Suggest a clean .com domain'}\nWebsite Brief: ${prompt.trim()}${imageContext}${factContext}`;
 
-          const { result } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-            callGeminiGenerateContent(
-              env,
-              m,
-              buildRestPayload({
-                contents: userPrompt,
-                systemInstruction,
-                generationConfig: {
-                  ...buildThinkingConfig(m, 'LOW'),
-                  responseMimeType: 'application/json',
-                  responseSchema: {
+          const { text } = await generateUnifiedTextWorker(env, {
+            primaryModel: getDefaultInternalModel(env),
+            contents: userPrompt,
+            systemInstruction,
+            thinkingLevel: 'LOW',
+            jsonMode: true,
+            responseSchema: {
+              type: 'OBJECT',
+              required: ['title', 'description', 'suggestedSlug', 'suggestedDomain', 'files'],
+              properties: {
+                title: { type: 'STRING' },
+                description: { type: 'STRING' },
+                suggestedSlug: { type: 'STRING' },
+                suggestedDomain: { type: 'STRING' },
+                files: {
+                  type: 'ARRAY',
+                  items: {
                     type: 'OBJECT',
-                    required: ['title', 'description', 'suggestedSlug', 'suggestedDomain', 'files'],
+                    required: ['path', 'language', 'content'],
                     properties: {
-                      title: { type: 'STRING' },
-                      description: { type: 'STRING' },
-                      suggestedSlug: { type: 'STRING' },
-                      suggestedDomain: { type: 'STRING' },
-                      files: {
-                        type: 'ARRAY',
-                        items: {
-                          type: 'OBJECT',
-                          required: ['path', 'language', 'content'],
-                          properties: {
-                            path: { type: 'STRING' },
-                            language: { type: 'STRING' },
-                            content: { type: 'STRING' },
-                          },
-                        },
-                      },
+                      path: { type: 'STRING' },
+                      language: { type: 'STRING' },
+                      content: { type: 'STRING' },
                     },
                   },
                 },
-              }),
-            ),
-          );
+              },
+            },
+          });
 
           const parsed = parseGeminiJson<{
             title?: string;
@@ -2467,7 +3038,7 @@ CRITICAL RULES:
             suggestedSlug?: string;
             suggestedDomain?: string;
             files?: HostedSiteFile[];
-          }>(extractTextFromPayload(result), {});
+          }>(text, {});
 
           const title = (parsed.title || brandName || 'LUNA Web Studio Site').trim().slice(0, 140);
           const domain = isValidDomainName(cleanDomain)
@@ -2581,50 +3152,43 @@ CRITICAL RULES:
 
           if (format === 'xlsx') {
             const searchBundle = useWebSearch
-              ? await performLiveWebSearch(prompt.trim(), language || 'auto')
+              ? await performLiveWebSearch(prompt.trim(), detectPromptLanguage(prompt))
               : { searchQuery: '', items: [], sources: [], contextText: '' };
             const researchNote = searchBundle.contextText
               ? `\n\nLive Web Research Reference Data:\n${searchBundle.contextText}`
               : '';
-            const { result } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-              callGeminiGenerateContent(
-                env,
-                m,
-                buildRestPayload({
-                  contents: `Create a comprehensive, realistic multi-sheet Excel spreadsheet specification for: ${prompt.trim()}. Language: ${language || 'en'}.${researchNote}`,
-                  systemInstruction:
-                    'Generate structured multi-sheet tabular data with realistic numerical rows grounded in the provided web context and suitable for Excel SUM and AVERAGE formulas. You MUST populate title and sheets.',
-                  generationConfig: {
-                    ...buildThinkingConfig(m, 'MINIMAL'),
-                    responseMimeType: 'application/json',
-                    responseSchema: {
+            const { text } = await generateUnifiedTextWorker(env, {
+              primaryModel: getDefaultInternalModel(env),
+              contents: `Create a comprehensive, realistic multi-sheet Excel spreadsheet specification for: ${prompt.trim()}.${researchNote}`,
+              systemInstruction:
+                'Generate structured multi-sheet tabular data with realistic numerical rows grounded in the provided web context and suitable for Excel SUM and AVERAGE formulas. Write titles, sheet names, column headers, text cells, and summary labels in the exact same language as the user prompt. You MUST populate title and sheets.',
+              thinkingLevel: 'MINIMAL',
+              jsonMode: true,
+              responseSchema: {
+                type: 'OBJECT',
+                required: ['title', 'sheets'],
+                properties: {
+                  title: { type: 'STRING' },
+                  sheets: {
+                    type: 'ARRAY',
+                    items: {
                       type: 'OBJECT',
-                      required: ['title', 'sheets'],
+                      required: ['name', 'columns', 'rows'],
                       properties: {
-                        title: { type: 'STRING' },
-                        sheets: {
-                          type: 'ARRAY',
-                          items: {
-                            type: 'OBJECT',
-                            required: ['name', 'columns', 'rows'],
-                            properties: {
-                              name: { type: 'STRING' },
-                              columns: { type: 'ARRAY', items: { type: 'STRING' } },
-                              rows: { type: 'ARRAY', items: { type: 'ARRAY', items: { type: 'STRING' } } },
-                              summaryFormulaLabel: { type: 'STRING' },
-                            },
-                          },
-                        },
+                        name: { type: 'STRING' },
+                        columns: { type: 'ARRAY', items: { type: 'STRING' } },
+                        rows: { type: 'ARRAY', items: { type: 'ARRAY', items: { type: 'STRING' } } },
+                        summaryFormulaLabel: { type: 'STRING' },
                       },
                     },
                   },
-                }),
-              ),
-            );
+                },
+              },
+            });
             const rawSheet = parseGeminiJson<{
               title?: string;
               sheets?: Array<{ name: string; columns: string[]; rows: string[][]; summaryFormulaLabel?: string }>;
-            }>(extractTextFromPayload(result), { title: 'LUNA Workbook', sheets: [] });
+            }>(text, { title: 'LUNA Workbook', sheets: [] });
             const normalized = {
               title: rawSheet.title || 'LUNA Workbook',
               sheets: (rawSheet.sheets || []).map((s) => ({
@@ -3073,20 +3637,20 @@ CRITICAL RULES:
 
           parts.push({ text: taskPrompt });
 
-          const { result } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-            callGeminiGenerateContent(
-              env,
-              m,
-              buildRestPayload({
-                contents: [{ role: 'user', parts }],
-                systemInstruction: `You are LUNA File Analysis Engine. Language: ${language || 'auto'}. Preserve original document context and clearly distinguish directly extracted facts from external background context.`,
-                generationConfig: buildThinkingConfig(m, 'LOW'),
-              }),
-            ),
-          );
+          const hasPdf = files
+            .slice(0, 4)
+            .some((f) => f.mimeType === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf'));
+
+          const { text } = await generateUnifiedTextWorker(env, {
+            primaryModel: hasPdf ? 'gemini-3.1-flash-lite' : getDefaultInternalModel(env),
+            contents: [{ role: 'user', parts }],
+            systemInstruction:
+              'You are LUNA File Analysis Engine. Automatically answer in the exact same language as the user\'s question (or in the uploaded document\'s primary language if no specific question is provided), ignoring UI settings. Preserve original document context and clearly distinguish directly extracted facts from external background context.',
+            thinkingLevel: 'LOW',
+          });
 
           return jsonResponse({
-            analysis: extractTextFromPayload(result).trim(),
+            analysis: text,
             extractedPreviews,
           });
         } catch (err) {
@@ -3107,40 +3671,30 @@ CRITICAL RULES:
           }>(req);
 
           if (mode === 'enhance') {
-            const { result } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-              callGeminiGenerateContent(
-                env,
-                m,
-                buildRestPayload({
-                  contents: `Enhance this image generation prompt with vivid lighting, composition, lens/material detail, and atmosphere. Return only the enhanced prompt:\n\n${prompt || ''}`,
-                  generationConfig: buildThinkingConfig(m, 'MINIMAL'),
-                }),
-              ),
-            );
-            return jsonResponse({ enhancedPrompt: extractTextFromPayload(result).trim() });
+            const { text } = await generateUnifiedTextWorker(env, {
+              primaryModel: getDefaultInternalModel(env),
+              contents: `Enhance this image generation prompt with vivid lighting, composition, lens/material detail, and atmosphere. Return only the enhanced prompt:\n\n${prompt || ''}`,
+              thinkingLevel: 'MINIMAL',
+            });
+            return jsonResponse({ enhancedPrompt: text });
           }
 
           if (mode === 'analyze') {
             if (!imageBase64) return jsonResponse({ error: 'Image upload is required for analysis.' }, 400);
-            const { result } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-              callGeminiGenerateContent(
-                env,
-                m,
-                buildRestPayload({
-                  contents: [
-                    {
-                      role: 'user',
-                      parts: [
-                        { inlineData: { data: imageBase64, mimeType: mimeType || 'image/png' } },
-                        { text: prompt || 'Describe this image in detail, including composition, subjects, text, and style.' },
-                      ],
-                    },
+            const { text } = await generateUnifiedTextWorker(env, {
+              primaryModel: getDefaultInternalModel(env),
+              contents: [
+                {
+                  role: 'user',
+                  parts: [
+                    { inlineData: { data: imageBase64, mimeType: mimeType || 'image/png' } },
+                    { text: prompt || 'Describe this image in detail, including composition, subjects, text, and style.' },
                   ],
-                  generationConfig: buildThinkingConfig(m, 'LOW'),
-                }),
-              ),
-            );
-            return jsonResponse({ analysis: extractTextFromPayload(result).trim() });
+                },
+              ],
+              thinkingLevel: 'LOW',
+            });
+            return jsonResponse({ analysis: text });
           }
 
           if (mode === 'svg') {
@@ -3151,17 +3705,11 @@ CRITICAL RULES:
               '3:4': '0 0 720 960',
             };
             const viewBox = ratioMap[aspectRatio || '1:1'] || '0 0 800 800';
-            const { result } = await withGeminiFallback('gemini-3.1-flash-lite', (m) =>
-              callGeminiGenerateContent(
-                env,
-                m,
-                buildRestPayload({
-                  contents: `Create a high-craft, layered, editorial-grade SVG illustration for: "${prompt || 'Abstract geometric moon landscape'}". Use viewBox="${viewBox}". Include clean gradients, rich geometric layers, and balanced composition. Return ONLY valid raw <svg ...>...</svg> markup with no markdown fences.`,
-                  generationConfig: buildThinkingConfig(m, 'MINIMAL'),
-                }),
-              ),
-            );
-            const raw = extractTextFromPayload(result).trim();
+            const { text: raw } = await generateUnifiedTextWorker(env, {
+              primaryModel: getDefaultInternalModel(env),
+              contents: `Create a high-craft, layered, editorial-grade SVG illustration for: "${prompt || 'Abstract geometric moon landscape'}". Use viewBox="${viewBox}". Include clean gradients, rich geometric layers, and balanced composition. Return ONLY valid raw <svg ...>...</svg> markup with no markdown fences.`,
+              thinkingLevel: 'MINIMAL',
+            });
             const svgMatch = raw.match(/<svg[\s\S]*<\/svg>/i);
             if (!svgMatch) return jsonResponse({ error: 'Model did not return valid SVG markup.' }, 500);
             return jsonResponse({
@@ -3171,27 +3719,56 @@ CRITICAL RULES:
             });
           }
 
-          const parts: Array<Record<string, unknown>> = [];
-          if (imageBase64) parts.push({ inlineData: { data: imageBase64, mimeType: mimeType || 'image/png' } });
-          parts.push({ text: prompt || 'Minimalist architectural interior' });
+          const openAiKeys = getUsableOpenAiKeys(getWorkerOpenAiKeys(env));
+          const hasGemini = hasUsableGeminiKey(env);
+          let lastErr: unknown;
 
-          const response = await callGeminiGenerateContent(
-            env,
-            'gemini-3.1-flash-lite-image',
-            buildRestPayload({
-              contents: [{ role: 'user', parts }],
-              generationConfig: { imageConfig: { aspectRatio: aspectRatio || '1:1' } },
-            }),
-          );
+          if (hasGemini) {
+            try {
+              const parts: Array<Record<string, unknown>> = [];
+              if (imageBase64) parts.push({ inlineData: { data: imageBase64, mimeType: mimeType || 'image/png' } });
+              parts.push({ text: prompt || 'Minimalist architectural interior' });
 
-          const images: string[] = [];
-          for (const part of response.candidates?.[0]?.content?.parts || []) {
-            if (part.inlineData?.data) {
-              images.push(`data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`);
+              const response = await runWithWorkerGeminiKeyRotation(env, (apiKey) =>
+                callGeminiGenerateContent(
+                  env,
+                  'gemini-3.1-flash-lite-image',
+                  buildRestPayload({
+                    contents: [{ role: 'user', parts }],
+                    generationConfig: { imageConfig: { aspectRatio: aspectRatio || '1:1' } },
+                  }),
+                  apiKey,
+                ),
+              );
+
+              const images: string[] = [];
+              for (const part of response.candidates?.[0]?.content?.parts || []) {
+                if (part.inlineData?.data) {
+                  images.push(`data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`);
+                }
+              }
+              if (images.length > 0) return jsonResponse({ images, modelUsed: 'LUNA Image Studio' });
+            } catch (err) {
+              lastErr = err;
+              if (openAiKeys.length === 0) throw err;
             }
           }
-          if (images.length === 0) return jsonResponse({ error: 'No image data was returned by the model.' }, 500);
-          return jsonResponse({ images, modelUsed: 'LUNA Image Studio' });
+
+          for (const openAiKey of openAiKeys) {
+            try {
+              const imageUrl = await callOpenAiImageGeneration({
+                apiKey: openAiKey,
+                prompt: prompt || 'Minimalist architectural interior',
+                aspectRatio,
+              });
+              return jsonResponse({ images: [imageUrl], modelUsed: 'LUNA Image Studio (DALL-E 3)' });
+            } catch (openAiErr) {
+              lastErr = openAiErr;
+            }
+          }
+
+          if (lastErr) throw lastErr;
+          return jsonResponse({ error: 'No image data was returned by the model.' }, 500);
         } catch (err) {
           const formatted = formatGeminiError(err);
           const requiresPaidKey = formatted.status === 403 || formatted.status === 429;
@@ -3217,25 +3794,44 @@ CRITICAL RULES:
           }>(req);
           if (!audioBase64) return jsonResponse({ error: 'Audio data is required.' }, 400);
 
-          const response = await callGeminiGenerateContent(
-            env,
-            'gemini-3.5-transcribe',
-            buildRestPayload({
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    { inlineData: { mimeType: mimeType || 'audio/webm', data: audioBase64 } },
-                    {
-                      text:
-                        language && language !== 'auto'
-                          ? `Transcribe this audio accurately in its spoken language (hint: ${language}). Return only the transcript.`
-                          : 'Transcribe this audio accurately in its spoken language. Return only the transcript.',
-                    },
-                  ],
-                },
-              ],
-            }),
+          const openAiKeys = getUsableOpenAiKeys(getWorkerOpenAiKeys(env));
+          const hasGemini = hasUsableGeminiKey(env);
+          let lastOpenAiErr: unknown;
+
+          for (const openAiKey of openAiKeys) {
+            try {
+              const transcript = await callOpenAiTranscribe({
+                apiKey: openAiKey,
+                audioBase64,
+                mimeType,
+              });
+              return jsonResponse({ transcript });
+            } catch (openAiErr) {
+              lastOpenAiErr = openAiErr;
+            }
+          }
+
+          if (!hasGemini && lastOpenAiErr) throw lastOpenAiErr;
+
+          const response = await runWithWorkerGeminiKeyRotation(env, (apiKey) =>
+            callGeminiGenerateContent(
+              env,
+              'gemini-3.5-transcribe',
+              buildRestPayload({
+                contents: [
+                  {
+                    role: 'user',
+                    parts: [
+                      { inlineData: { mimeType: mimeType || 'audio/webm', data: audioBase64 } },
+                      {
+                        text: 'Transcribe this audio accurately in its spoken language. Return only the transcript.',
+                      },
+                    ],
+                  },
+                ],
+              }),
+              apiKey,
+            ),
           );
           return jsonResponse({ transcript: extractTextFromPayload(response).trim() });
         } catch (err) {
@@ -3257,28 +3853,53 @@ CRITICAL RULES:
           const allowedVoices = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'];
           const safeVoice = allowedVoices.includes(voiceName || '') ? voiceName! : 'Kore';
 
-          const response = await callGeminiGenerateContent(
-            env,
-            'gemini-3.8-flash-lite-tts',
-            buildRestPayload({
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    {
-                      text: text.slice(0, 4000),
-                      speechMetadata: { style: style || 'Clear, warm, articulate assistant' },
-                    },
-                  ],
+          const openAiKeys = getUsableOpenAiKeys(getWorkerOpenAiKeys(env));
+          const hasGemini = hasUsableGeminiKey(env);
+          let lastOpenAiErr: unknown;
+
+          for (const openAiKey of openAiKeys) {
+            try {
+              const { base64Audio, mimeType } = await callOpenAiTts({
+                apiKey: openAiKey,
+                text,
+                voiceName: safeVoice,
+              });
+              return jsonResponse({
+                audioDataUrl: `data:${mimeType};base64,${base64Audio}`,
+                voiceName: safeVoice,
+              });
+            } catch (openAiErr) {
+              lastOpenAiErr = openAiErr;
+            }
+          }
+
+          if (!hasGemini && lastOpenAiErr) throw lastOpenAiErr;
+
+          const response = await runWithWorkerGeminiKeyRotation(env, (apiKey) =>
+            callGeminiGenerateContent(
+              env,
+              'gemini-3.8-flash-lite-tts',
+              buildRestPayload({
+                contents: [
+                  {
+                    role: 'user',
+                    parts: [
+                      {
+                        text: text.slice(0, 4000),
+                        speechMetadata: { style: style || 'Clear, warm, articulate assistant' },
+                      },
+                    ],
+                  },
+                ],
+                generationConfig: {
+                  responseModalities: ['AUDIO'],
+                  speechConfig: {
+                    voiceConfig: { prebuiltVoiceConfig: { voiceName: safeVoice } },
+                  },
                 },
-              ],
-              generationConfig: {
-                responseModalities: ['AUDIO'],
-                speechConfig: {
-                  voiceConfig: { prebuiltVoiceConfig: { voiceName: safeVoice } },
-                },
-              },
-            }),
+              }),
+              apiKey,
+            ),
           );
           const base64Audio = response.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data;
           if (!base64Audio) return jsonResponse({ error: 'No audio stream returned by TTS model.' }, 500);
@@ -3303,7 +3924,8 @@ CRITICAL RULES:
           adminEmail: user.email,
           uptimeSeconds: Math.floor((Date.now() - workerStartedAt) / 1000),
           nodeVersion: 'Cloudflare Workers',
-          geminiConfigured: Boolean(env.GEMINI_API_KEY?.trim()),
+          geminiConfigured: hasUsableGeminiKey(env),
+          openaiConfigured: hasUsableOpenAiKey(env),
           supportedModels: SUPPORTED_MODELS,
           rateLimitPerMinute: 90,
           sandboxTimeoutMs: 1500,

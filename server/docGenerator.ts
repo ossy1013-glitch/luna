@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fetchSafeRasterImage, searchWebImages } from './webSearch.ts';
 
-const LUNA_LOGO_PATH = path.resolve(process.cwd(), 'public/assets/aistudio/image_a7b9ab2_ec3b84c0.jpg');
+const LUNA_LOGO_PATH = path.resolve(process.cwd(), 'public/assets/aistudio/image_dd082bb5.png');
 
 export interface DocumentSection {
   heading: string;
@@ -232,11 +232,11 @@ export async function generatePdfBuffer(spec: DocumentSpec): Promise<Buffer> {
     if (fs.existsSync(LUNA_LOGO_PATH)) {
       try {
         doc.save();
-        doc.roundedRect(54, 30, 126, 70, 6).clip();
-        doc.image(LUNA_LOGO_PATH, 54, 30, { width: 126, height: 70 });
+        doc.roundedRect(54, 30, 70, 70, 8).clip();
+        doc.image(LUNA_LOGO_PATH, 54, 30, { width: 70, height: 70 });
         doc.restore();
-        doc.font(boldFont).fontSize(12).fillColor('#F7F6FA').text('LUNA AI', 194, 46);
-        doc.font(regularFont).fontSize(9).fillColor('#94A3B8').text('Intelligence Without Limits', 194, 62);
+        doc.font(boldFont).fontSize(12).fillColor('#F7F6FA').text('LUNA AI', 138, 46);
+        doc.font(regularFont).fontSize(9).fillColor('#94A3B8').text('Intelligence Without Limits', 138, 62);
       } catch {
         doc.restore();
         doc.font(boldFont).fontSize(12).fillColor('#F7F6FA').text('LUNA AI', 54, 42);
@@ -784,10 +784,10 @@ export async function generatePptxBuffer(deck: PresentationSpec): Promise<Buffer
       if (fs.existsSync(LUNA_LOGO_PATH)) {
         slide.addImage({
           path: LUNA_LOGO_PATH,
-          x: 10.2,
+          x: 11.2,
           y: 0.45,
-          w: 2.55,
-          h: 1.39,
+          w: 1.5,
+          h: 1.5,
         });
       } else {
         slide.addShape(pptx.ShapeType.ellipse, {

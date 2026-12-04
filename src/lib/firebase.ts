@@ -3,7 +3,9 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  linkWithPopup,
   onAuthStateChanged,
+  reauthenticateWithPopup,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
@@ -32,6 +34,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
+import firebaseJson from '../../firebase.json';
 import type {
   ChatMessage,
   CodingProject,
@@ -45,7 +48,9 @@ import type {
 } from '../types/luna';
 
 const app = initializeApp(firebaseConfig);
-const firestoreDatabaseId = (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId;
+const firestoreDatabaseId =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+  (firebaseJson as { firestore?: { database?: string } }).firestore?.database;
 
 function createFirestoreInstance() {
   const settings =
@@ -219,6 +224,8 @@ export const SCOPES = [
 ] as const;
 
 let cachedAccessToken: string | null = null;
+let lastSignedInUid: string | null = null;
+let isGooglePopupActive = false;
 const tokenListeners = new Set<(connected: boolean) => void>();
 
 function setCachedAccessToken(token: string | null): void {
@@ -254,34 +261,191 @@ export function subscribeGoogleTokenStatus(cb: (connected: boolean) => void): ()
 
 onAuthStateChanged(auth, (user) => {
   if (!user) {
+    lastSignedInUid = null;
+    if (!isGooglePopupActive) {
+      setCachedAccessToken(null);
+    }
+    return;
+  }
+  if (lastSignedInUid && lastSignedInUid !== user.uid && !isGooglePopupActive) {
     setCachedAccessToken(null);
   }
+  lastSignedInUid = user.uid;
 });
 
-export async function signInWithGoogle(): Promise<User> {
+function buildGoogleProvider(options?: {
+  includeSlidesScopes?: boolean;
+  loginHint?: string | null;
+  prompt?: string;
+}): GoogleAuthProvider {
   const provider = new GoogleAuthProvider();
-  SCOPES.forEach((scope) => provider.addScope(scope));
-  provider.setCustomParameters({ prompt: 'consent select_account' });
-  const cred = await signInWithPopup(auth, provider);
-  const credential = GoogleAuthProvider.credentialFromResult(cred);
-  if (credential?.accessToken) {
-    setCachedAccessToken(credential.accessToken);
+  if (options?.includeSlidesScopes !== false) {
+    SCOPES.forEach((scope) => provider.addScope(scope));
   }
-  return cred.user;
+  const customParams: Record<string, string> = {
+    include_granted_scopes: 'true',
+  };
+  if (options?.loginHint) {
+    customParams.login_hint = options.loginHint;
+  }
+  if (options?.prompt) {
+    customParams.prompt = options.prompt;
+  }
+  provider.setCustomParameters(customParams);
+  return provider;
+}
+
+export function formatGoogleAuthError(err: unknown, fallback = 'Google sign-in failed.'): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const msg = err instanceof Error ? err.message : fallback;
+  const combined = `${code} ${msg}`;
+
+  if (combined.includes('auth/popup-closed-by-user')) {
+    return 'Google sign-in window was closed before completing.';
+  }
+  if (combined.includes('auth/cancelled-popup-request')) {
+    return 'Another sign-in window is already open or was cancelled. Please try again.';
+  }
+  if (combined.includes('auth/popup-blocked')) {
+    return 'Your browser blocked the Google sign-in popup. Allow popups for this site and try again.';
+  }
+  if (combined.includes('auth/unauthorized-domain')) {
+    return 'This domain is not authorized for Google Sign-In in Firebase Authentication settings.';
+  }
+  if (combined.includes('auth/user-mismatch')) {
+    const email = auth.currentUser?.email;
+    return email
+      ? `Please select the same Google account (${email}) you are signed in with to continue to Google Slides.`
+      : 'Please select the same Google account you are signed in with to continue to Google Slides.';
+  }
+  if (combined.includes('auth/account-exists-with-different-credential')) {
+    return 'An account already exists with this email using email & password. Sign in with email first, then connect Google Slides.';
+  }
+  if (combined.includes('auth/operation-not-allowed')) {
+    return 'Google Sign-In is disabled in Firebase Console (Authentication → Sign-in method → Google).';
+  }
+  if (combined.includes('auth/network-request-failed')) {
+    return 'Network error while connecting to Google. Please check your connection and try again.';
+  }
+  if (combined.includes('auth/internal-error')) {
+    return 'Google Sign-In hit a temporary popup error. Make sure third-party cookies and popups are allowed, then try again.';
+  }
+  return msg || fallback;
+}
+
+export async function signInWithGoogle(): Promise<User> {
+  isGooglePopupActive = true;
+  try {
+    const provider = buildGoogleProvider({
+      includeSlidesScopes: true,
+      prompt: 'select_account',
+    });
+    const cred = await signInWithPopup(auth, provider);
+    lastSignedInUid = cred.user.uid;
+    const credential = GoogleAuthProvider.credentialFromResult(cred);
+    if (credential?.accessToken) {
+      setCachedAccessToken(credential.accessToken);
+    }
+    return cred.user;
+  } finally {
+    isGooglePopupActive = false;
+  }
 }
 
 export async function connectGoogleSlides(): Promise<string> {
-  const provider = new GoogleAuthProvider();
-  SCOPES.forEach((scope) => provider.addScope(scope));
-  provider.setCustomParameters({ prompt: 'consent select_account' });
-  const cred = await signInWithPopup(auth, provider);
-  const credential = GoogleAuthProvider.credentialFromResult(cred);
-  const token = credential?.accessToken;
-  if (!token) {
-    throw new Error('Google Slides authorization did not return an access token. Please try again.');
+  if (cachedAccessToken) {
+    return cachedAccessToken;
   }
-  setCachedAccessToken(token);
-  return token;
+
+  isGooglePopupActive = true;
+  try {
+    const currentUser = auth.currentUser;
+    let cred;
+
+    if (currentUser) {
+      const hasGoogleProvider = currentUser.providerData.some(
+        (p) => p.providerId === 'google.com',
+      );
+      const currentEmail =
+        currentUser.email ||
+        currentUser.providerData.find((p) => Boolean(p.email))?.email ||
+        null;
+
+      if (hasGoogleProvider) {
+        const provider = buildGoogleProvider({
+          includeSlidesScopes: true,
+          loginHint: currentEmail,
+          prompt: 'consent',
+        });
+        try {
+          cred = await reauthenticateWithPopup(currentUser, provider);
+        } catch (err) {
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code || '')
+              : '';
+          if (code === 'auth/user-mismatch') {
+            throw new Error(
+              currentEmail
+                ? `Please continue with the same Google account (${currentEmail}) to connect Google Slides.`
+                : 'Please continue with your signed-in Google account to connect Google Slides.',
+            );
+          }
+          if (code === 'auth/operation-not-supported-in-this-environment') {
+            cred = await signInWithPopup(auth, provider);
+          } else {
+            throw err;
+          }
+        }
+      } else {
+        const provider = buildGoogleProvider({
+          includeSlidesScopes: true,
+          loginHint: currentEmail,
+          prompt: currentEmail ? 'consent' : 'select_account',
+        });
+        try {
+          cred = await linkWithPopup(currentUser, provider);
+        } catch (err) {
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code || '')
+              : '';
+          if (code === 'auth/provider-already-linked') {
+            cred = await reauthenticateWithPopup(currentUser, provider);
+          } else if (
+            code === 'auth/credential-already-in-use' ||
+            code === 'auth/email-already-in-use'
+          ) {
+            cred = await signInWithPopup(auth, provider);
+          } else {
+            throw err;
+          }
+        }
+      }
+    } else {
+      const provider = buildGoogleProvider({
+        includeSlidesScopes: true,
+        prompt: 'select_account',
+      });
+      cred = await signInWithPopup(auth, provider);
+    }
+
+    lastSignedInUid = cred.user.uid;
+    const credential = GoogleAuthProvider.credentialFromResult(cred);
+    const token = credential?.accessToken;
+    if (!token) {
+      throw new Error(
+        'Google Slides & Drive permission was not granted. Please allow access when prompted and try again.',
+      );
+    }
+    setCachedAccessToken(token);
+    return token;
+  } finally {
+    isGooglePopupActive = false;
+  }
 }
 
 export async function registerWithEmail(
@@ -388,7 +552,7 @@ export function subscribeConversations(
     q,
     (snap) => {
       const sorted = snap.docs
-        .map((d) => d.data() as Conversation)
+        .map((d) => d.data({ serverTimestamps: 'estimate' }) as Conversation)
         .sort((a, b) => toTimestampMillis(b.updatedAt) - toTimestampMillis(a.updatedAt));
       onData(sorted);
     },
@@ -415,7 +579,7 @@ export function subscribeMessages(
     q,
     (snap) => {
       const sorted = snap.docs
-        .map((d) => d.data() as ChatMessage)
+        .map((d) => d.data({ serverTimestamps: 'estimate' }) as ChatMessage)
         .sort((a, b) => toTimestampMillis(a.createdAt) - toTimestampMillis(b.createdAt));
       onData(sorted);
     },

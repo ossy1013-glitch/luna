@@ -60,7 +60,7 @@ export function VoiceAssistantModal({
       const trRes = await fetch('/api/gemini/audio/transcribe', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ audioBase64: base64, mimeType: blob.type || 'audio/webm', language }),
+        body: JSON.stringify({ audioBase64: base64, mimeType: blob.type || 'audio/webm', language: 'auto' }),
       });
       const trData = await trRes.json();
       if (!trRes.ok) throw new Error(trData.error || 'Transcription failed');
@@ -75,7 +75,7 @@ export function VoiceAssistantModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           task: 'voice_reply',
-          content: `Respond conversationally and concisely in the user's language (${language}): ${userText}`,
+          content: `Respond conversationally and concisely in the exact same language as this spoken message: ${userText}`,
         }),
       });
       const chatData = await chatRes.json();
