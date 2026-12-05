@@ -514,7 +514,8 @@ export default function App() {
                 : prev,
             );
           } else if (payload.type === 'done') {
-            finalModel = payload.model || model;
+            finalModel =
+              model === 'gpt-4o-mini' || model === 'gpt-4o' ? model : payload.model || model;
             finalCitations = payload.citations || [];
           } else if (payload.type === 'error') {
             throw new Error(payload.error || 'AI error.');

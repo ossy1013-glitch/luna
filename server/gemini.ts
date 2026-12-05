@@ -2,6 +2,7 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import {
   OPENAI_MODELS,
   callOpenAiChatCompletion,
+  getActiveOpenAiKeys,
   getUsableOpenAiKeys,
   isOpenAiAuthOrQuotaError,
   isOpenAiKeyUsable,
@@ -14,6 +15,32 @@ import {
 
 const geminiClients = new Map<string, GoogleGenAI>();
 const geminiKeyCooldowns = new Map<string, { until: number; authDead: boolean }>();
+const geminiModelDailyQuota = new Map<string, number>();
+
+const GEMINI_DAILY_QUOTA_TTL_MS = 15 * 60 * 1000;
+
+function getGeminiModelQuotaKey(rawKey: string | undefined, modelId: string): string {
+  const cleaned = normalizeApiKey(rawKey);
+  return cleaned ? `${cleaned}::${modelId}` : '';
+}
+
+export function markGeminiModelDailyQuota(rawKey: string | undefined, modelId: string): void {
+  const quotaKey = getGeminiModelQuotaKey(rawKey, modelId);
+  if (!quotaKey) return;
+  geminiModelDailyQuota.set(quotaKey, Date.now() + GEMINI_DAILY_QUOTA_TTL_MS);
+}
+
+export function isGeminiModelQuotaExhausted(rawKey: string | undefined, modelId: string): boolean {
+  const quotaKey = getGeminiModelQuotaKey(rawKey, modelId);
+  if (!quotaKey) return false;
+  const until = geminiModelDailyQuota.get(quotaKey);
+  if (!until) return false;
+  if (until <= Date.now()) {
+    geminiModelDailyQuota.delete(quotaKey);
+    return false;
+  }
+  return true;
+}
 
 export function getGeminiApiKeys(): string[] {
   return parseApiKeyList(
@@ -26,11 +53,35 @@ export function getGeminiApiKeys(): string[] {
 }
 
 export function getOpenAiApiKeys(): string[] {
+  const dynamicExtraKeys: Array<string | undefined> = [];
+  for (const [envName, envVal] of Object.entries(process.env)) {
+    if (
+      envVal &&
+      /^(?:OPEN_?AI|CHATGPT|GPT)(?:_?API)?_?KEYS?(?:_\d+)?$/i.test(envName) &&
+      ![
+        'OPENAI_API_KEY',
+        'OPENAI_API_KEYS',
+        'OPENAI_API_KEY_2',
+        'OPENAI_API_KEY_3',
+        'OPENAI_API_KEY_4',
+        'OPENAI_KEY',
+        'CHATGPT_API_KEY',
+        'CHATGPT_API_KEYS',
+      ].includes(envName)
+    ) {
+      dynamicExtraKeys.push(envVal);
+    }
+  }
   return parseApiKeyList(
     process.env.OPENAI_API_KEY,
     process.env.OPENAI_API_KEYS,
     process.env.OPENAI_API_KEY_2,
     process.env.OPENAI_API_KEY_3,
+    process.env.OPENAI_API_KEY_4,
+    process.env.OPENAI_KEY,
+    process.env.CHATGPT_API_KEY,
+    process.env.CHATGPT_API_KEYS,
+    ...dynamicExtraKeys,
   );
 }
 
@@ -41,7 +92,7 @@ export function getGeminiClientForKey(apiKey: string): GoogleGenAI {
   const client = new GoogleGenAI({
     apiKey: cleaned,
     httpOptions: {
-      timeout: 35000,
+      timeout: 30000,
       retryOptions: {
         attempts: 1,
       },
@@ -65,14 +116,20 @@ export function isGeminiAuthError(err: unknown): boolean {
   );
 }
 
-export function markGeminiKeyFailed(rawKey: string | undefined, err: unknown): void {
+export function markGeminiKeyFailed(rawKey: string | undefined, err: unknown, modelId?: string): void {
   const cleaned = normalizeApiKey(rawKey);
   if (!cleaned) return;
   const raw = err instanceof Error ? err.message : String(err);
   if (isGeminiAuthError(err)) {
     geminiKeyCooldowns.set(cleaned, { until: Date.now() + 24 * 60 * 60 * 1000, authDead: true });
+  } else if (isDailyQuotaError(err)) {
+    if (modelId) {
+      markGeminiModelDailyQuota(cleaned, modelId);
+    } else {
+      geminiKeyCooldowns.set(cleaned, { until: Date.now() + 5 * 60 * 1000, authDead: false });
+    }
   } else if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
-    geminiKeyCooldowns.set(cleaned, { until: Date.now() + 5 * 60 * 1000, authDead: false });
+    geminiKeyCooldowns.set(cleaned, { until: Date.now() + 60 * 1000, authDead: false });
   } else {
     geminiKeyCooldowns.set(cleaned, { until: Date.now() + 30 * 1000, authDead: false });
   }
@@ -124,6 +181,10 @@ export function getGeminiApiKey(): string {
 
 export function hasUsableOpenAiKey(): boolean {
   return getUsableOpenAiKeys(getOpenAiApiKeys()).length > 0;
+}
+
+export function hasActiveOpenAiKey(): boolean {
+  return getActiveOpenAiKeys(getOpenAiApiKeys()).length > 0;
 }
 
 export function hasUsableGeminiKey(): boolean {
@@ -250,44 +311,151 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
+function createAttemptSignal(timeoutMs: number, parentSignal?: AbortSignal): {
+  signal: AbortSignal;
+  didTimeout: () => boolean;
+  disarmTimeout: () => void;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  let timedOut = false;
+  if (parentSignal?.aborted) {
+    controller.abort(parentSignal.reason);
+    return {
+      signal: controller.signal,
+      didTimeout: () => false,
+      disarmTimeout: () => {},
+      cleanup: () => {},
+    };
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`AI request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  const onParentAbort = () => {
+    clearTimeout(timer);
+    controller.abort(parentSignal?.reason);
+  };
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut && !parentSignal?.aborted,
+    disarmTimeout: () => clearTimeout(timer),
+    cleanup: () => {
+      clearTimeout(timer);
+      parentSignal?.removeEventListener('abort', onParentAbort);
+    },
+  };
+}
+
+export interface GeminiFallbackOptions {
+  signal?: AbortSignal;
+  allowThirdRetry?: boolean;
+  apiKeyHint?: string;
+  preferPrimaryRetryOnly?: boolean;
+}
+
 /**
- * Executes a Gemini SDK call with exponential backoff retry on transient 503/429/network errors,
- * and falls back bidirectionally between gemini-4-hydrogen and gemini-3.1-flash-lite without
- * burning extra retries on daily quota-exhausted models.
+ * Executes a Gemini SDK call with bounded retry and smart fallback:
+ * - Skips models whose daily quota is already exhausted for the current key.
+ * - When `preferPrimaryRetryOnly` is set (OpenAI Luna Mini/Pro fallback), retries fast
+ *   gemini-3.1-flash-lite cleanly instead of bouncing to quota-exhausted gemini-4-hydrogen.
  */
 export async function withGeminiFallback<T>(
   primaryModel: string,
-  fn: (modelToUse: string) => Promise<T>,
-  signal?: AbortSignal,
-  allowThirdRetry = true,
+  fn: (modelToUse: string, attemptNumber: number) => Promise<T>,
+  signalOrOpts?: AbortSignal | GeminiFallbackOptions,
+  allowThirdRetryArg = true,
 ): Promise<{ result: T; modelUsed: string }> {
+  const opts: GeminiFallbackOptions =
+    signalOrOpts && 'aborted' in signalOrOpts
+      ? { signal: signalOrOpts, allowThirdRetry: allowThirdRetryArg }
+      : (signalOrOpts as GeminiFallbackOptions | undefined) || {};
+  const signal = opts.signal;
+  const allowThirdRetry = opts.allowThirdRetry ?? allowThirdRetryArg;
+  const apiKeyHint = opts.apiKeyHint;
+  const preferPrimaryRetryOnly = Boolean(opts.preferPrimaryRetryOnly);
+
   const secondaryModel =
     primaryModel === 'gemini-4-hydrogen' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
+
+  const primaryExhausted = isGeminiModelQuotaExhausted(apiKeyHint, primaryModel);
+  const secondaryExhausted = isGeminiModelQuotaExhausted(apiKeyHint, secondaryModel);
 
   let primaryError: unknown;
   let secondaryError: unknown;
 
-  // Attempt 1: primary model
   if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+
+  // If primary is known daily-quota-exhausted and secondary isn't, go straight to secondary
+  if (primaryExhausted && !secondaryExhausted) {
+    try {
+      const result = await fn(secondaryModel, 1);
+      return { result, modelUsed: secondaryModel };
+    } catch (err) {
+      if (isDailyQuotaError(err)) markGeminiModelDailyQuota(apiKeyHint, secondaryModel);
+      throw err;
+    }
+  }
+
+  // Attempt 1: primary model
   try {
-    const result = await fn(primaryModel);
+    const result = await fn(primaryModel, 1);
     return { result, modelUsed: primaryModel };
   } catch (err) {
     primaryError = err;
+    if (isDailyQuotaError(err)) {
+      markGeminiModelDailyQuota(apiKeyHint, primaryModel);
+    }
     if (signal?.aborted || !isTransientError(err)) {
       throw err;
     }
   }
 
-  // Attempt 2: immediate cross-model fallback
-  await sleep(60, signal);
-  try {
-    const result = await fn(secondaryModel);
-    return { result, modelUsed: secondaryModel };
-  } catch (err) {
-    secondaryError = err;
-    if (signal?.aborted || !isTransientError(err)) {
-      throw err;
+  // Fast-lane mode (Luna Mini/Pro failover): retry primary gemini-3.1-flash-lite on transient error;
+  // only fall back to secondary if primary actually hit daily quota.
+  if (preferPrimaryRetryOnly) {
+    if (!isDailyQuotaError(primaryError)) {
+      await sleep(60, signal);
+      try {
+        const result = await fn(primaryModel, 2);
+        return { result, modelUsed: primaryModel };
+      } catch (err) {
+        if (isDailyQuotaError(err)) {
+          markGeminiModelDailyQuota(apiKeyHint, primaryModel);
+          primaryError = err;
+        } else {
+          throw err;
+        }
+      }
+    }
+    if (!secondaryExhausted) {
+      await sleep(60, signal);
+      try {
+        const result = await fn(secondaryModel, 2);
+        return { result, modelUsed: secondaryModel };
+      } catch (err) {
+        if (isDailyQuotaError(err)) markGeminiModelDailyQuota(apiKeyHint, secondaryModel);
+        secondaryError = err;
+      }
+    }
+    throw primaryError || secondaryError;
+  }
+
+  // Attempt 2: immediate cross-model fallback (skip if secondary daily quota is already known exhausted)
+  if (!secondaryExhausted) {
+    await sleep(60, signal);
+    try {
+      const result = await fn(secondaryModel, 2);
+      return { result, modelUsed: secondaryModel };
+    } catch (err) {
+      secondaryError = err;
+      if (isDailyQuotaError(err)) {
+        markGeminiModelDailyQuota(apiKeyHint, secondaryModel);
+      }
+      if (signal?.aborted || !isTransientError(err)) {
+        throw err;
+      }
     }
   }
 
@@ -295,7 +463,7 @@ export async function withGeminiFallback<T>(
   const retryModel = allowThirdRetry
     ? !isDailyQuotaError(primaryError)
       ? primaryModel
-      : !isDailyQuotaError(secondaryError)
+      : secondaryError && !isDailyQuotaError(secondaryError)
         ? secondaryModel
         : null
     : null;
@@ -303,9 +471,10 @@ export async function withGeminiFallback<T>(
   if (retryModel) {
     await sleep(180, signal);
     try {
-      const result = await fn(retryModel);
+      const result = await fn(retryModel, 3);
       return { result, modelUsed: retryModel };
     } catch (err) {
+      if (isDailyQuotaError(err)) markGeminiModelDailyQuota(apiKeyHint, retryModel);
       if (retryModel === primaryModel) primaryError = err;
       else secondaryError = err;
     }
@@ -344,43 +513,75 @@ function withHandshakeTimeout<T>(promise: Promise<T>, ms: number, signal?: Abort
 }
 
 /**
- * Opens a Gemini stream and eagerly pulls the first chunk inside the retry/fallback wrapper,
- * so mid-handshake 503 UNAVAILABLE or stalled connections trigger fallback fast before SSE bytes are flushed.
+ * Opens a Gemini stream and eagerly pulls the first chunk inside an abortable handshake wrapper,
+ * aborting stalled upstream sockets cleanly so slow handshakes trigger fast recovery.
  */
 export async function withGeminiStreamFallback<TChunk>(
   primaryModel: string,
-  openStream: (modelToUse: string) => Promise<AsyncIterable<TChunk>>,
-  signal?: AbortSignal,
-  allowThirdRetry = true,
+  openStream: (modelToUse: string, attemptSignal?: AbortSignal) => Promise<AsyncIterable<TChunk>>,
+  signalOrOpts?: AbortSignal | GeminiFallbackOptions,
+  allowThirdRetryArg = true,
 ): Promise<{ chunks: AsyncIterable<TChunk>; modelUsed: string }> {
+  const opts: GeminiFallbackOptions =
+    signalOrOpts && 'aborted' in signalOrOpts
+      ? { signal: signalOrOpts, allowThirdRetry: allowThirdRetryArg }
+      : (signalOrOpts as GeminiFallbackOptions | undefined) || {};
+  const parentSignal = opts.signal;
+
   const { result, modelUsed } = await withGeminiFallback(
     primaryModel,
-    async (modelToUse) => {
-      const handshakeMs = modelToUse === 'gemini-4-hydrogen' ? 10000 : 7500;
-      const firstAndIterator = await withHandshakeTimeout(
-        (async () => {
-          const iterable = await openStream(modelToUse);
-          const iterator = iterable[Symbol.asyncIterator]();
-          const first = await iterator.next();
-          return { iterator, first };
-        })(),
-        handshakeMs,
-        signal,
-      );
-      async function* replayStream(): AsyncGenerator<TChunk> {
-        if (!firstAndIterator.first.done) {
-          yield firstAndIterator.first.value;
+    async (modelToUse, attemptNumber) => {
+      const handshakeMs =
+        modelToUse === 'gemini-4-hydrogen'
+          ? 20000
+          : opts.preferPrimaryRetryOnly
+            ? attemptNumber === 1
+              ? 9500
+              : 16000
+            : 16000;
+      const attempt = createAttemptSignal(handshakeMs, parentSignal);
+      let firstAndIterator: {
+        iterator: AsyncIterator<TChunk>;
+        first: IteratorResult<TChunk>;
+      };
+      try {
+        firstAndIterator = await withHandshakeTimeout(
+          (async () => {
+            const iterable = await openStream(modelToUse, attempt.signal);
+            const iterator = iterable[Symbol.asyncIterator]();
+            const first = await iterator.next();
+            return { iterator, first };
+          })(),
+          handshakeMs + 250,
+          parentSignal,
+        );
+        attempt.disarmTimeout();
+      } catch (err) {
+        const timedOut = attempt.didTimeout();
+        attempt.cleanup();
+        if (timedOut) {
+          throw new Error(`AI stream handshake timed out after ${handshakeMs}ms`);
         }
-        while (true) {
-          const next = await firstAndIterator.iterator.next();
-          if (next.done) break;
-          yield next.value;
+        throw err;
+      }
+
+      async function* replayStream(): AsyncGenerator<TChunk> {
+        try {
+          if (!firstAndIterator.first.done) {
+            yield firstAndIterator.first.value;
+          }
+          while (true) {
+            const next = await firstAndIterator.iterator.next();
+            if (next.done) break;
+            yield next.value;
+          }
+        } finally {
+          attempt.cleanup();
         }
       }
       return replayStream();
     },
-    signal,
-    allowThirdRetry,
+    opts,
   );
   return { chunks: result, modelUsed };
 }
@@ -441,21 +642,38 @@ export async function generateUnifiedText(opts: {
   const openAiKeys = getUsableOpenAiKeys(getOpenAiApiKeys());
   const geminiKeys = getUsableGeminiKeys();
 
-  const callGeminiWithClient = async (client: GoogleGenAI, geminiModel: string) => {
-    const response = await client.models.generateContent({
-      model: geminiModel,
-      contents: opts.contents as never,
-      config: {
-        ...(opts.systemInstruction ? { systemInstruction: opts.systemInstruction } : {}),
-        ...buildThinkingConfig(geminiModel, opts.thinkingLevel),
-        ...(opts.jsonMode ? { responseMimeType: 'application/json' } : {}),
-        ...(opts.responseSchema ? { responseSchema: opts.responseSchema as never } : {}),
-      },
-    });
-    return {
-      text: (response.text || '').trim(),
-      modelUsed: geminiModel,
-    };
+  const callGeminiWithClient = async (
+    client: GoogleGenAI,
+    geminiModel: string,
+    attemptNumber = 1,
+    overrideThinking?: string,
+  ) => {
+    const attemptTimeoutMs = attemptNumber === 1 ? 12000 : 20000;
+    const attempt = createAttemptSignal(attemptTimeoutMs, opts.signal);
+    try {
+      const response = await client.models.generateContent({
+        model: geminiModel,
+        contents: opts.contents as never,
+        config: {
+          abortSignal: attempt.signal,
+          ...(opts.systemInstruction ? { systemInstruction: opts.systemInstruction } : {}),
+          ...buildThinkingConfig(geminiModel, overrideThinking ?? opts.thinkingLevel),
+          ...(opts.jsonMode ? { responseMimeType: 'application/json' } : {}),
+          ...(opts.responseSchema ? { responseSchema: opts.responseSchema as never } : {}),
+        },
+      });
+      return {
+        text: (response.text || '').trim(),
+        modelUsed: geminiModel,
+      };
+    } catch (err) {
+      if (attempt.didTimeout()) {
+        throw new Error(`AI request timed out after ${attemptTimeoutMs}ms`);
+      }
+      throw err;
+    } finally {
+      attempt.cleanup();
+    }
   };
 
   const tryOpenAiPool = async (modelToUse: 'gpt-4o-mini' | 'gpt-4o') => {
@@ -481,7 +699,12 @@ export async function generateUnifiedText(opts: {
     throw lastErr;
   };
 
-  const tryGeminiPool = async (preferredModel: string, allowModelFallback: boolean) => {
+  const tryGeminiPool = async (
+    preferredModel: string,
+    allowModelFallback: boolean,
+    overrideThinking?: string,
+    preferPrimaryRetryOnly = false,
+  ) => {
     let lastErr: unknown;
     for (const key of geminiKeys) {
       if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -490,16 +713,21 @@ export async function generateUnifiedText(opts: {
         if (allowModelFallback) {
           const { result, modelUsed } = await withGeminiFallback(
             preferredModel,
-            async (m) => (await callGeminiWithClient(client, m)).text,
-            opts.signal,
+            async (m, attemptNumber) =>
+              (await callGeminiWithClient(client, m, attemptNumber, overrideThinking)).text,
+            {
+              signal: opts.signal,
+              apiKeyHint: key,
+              preferPrimaryRetryOnly,
+            },
           );
           return { text: result, modelUsed };
         }
-        return await callGeminiWithClient(client, preferredModel);
+        return await callGeminiWithClient(client, preferredModel, 1, overrideThinking);
       } catch (err) {
         lastErr = err;
         if (opts.signal?.aborted) throw err;
-        markGeminiKeyFailed(key, err);
+        markGeminiKeyFailed(key, err, preferredModel);
         console.info('[KeyRouter] Switching to next Gemini key or provider.');
       }
     }
@@ -519,7 +747,12 @@ export async function generateUnifiedText(opts: {
 
     if (geminiKeys.length > 0) {
       try {
-        return await tryGeminiPool('gemini-3.1-flash-lite', true);
+        return await tryGeminiPool(
+          'gemini-3.1-flash-lite',
+          true,
+          targetModel === 'gpt-4o-mini' ? 'MINIMAL' : opts.thinkingLevel,
+          true,
+        );
       } catch (geminiErr) {
         if (opts.signal?.aborted) throw geminiErr;
         if (openAiError && !isOpenAiAuthOrQuotaError(openAiError)) throw openAiError;
@@ -572,11 +805,13 @@ export async function streamUnifiedText(opts: {
     client: GoogleGenAI,
     geminiModel: string,
     overrideThinking?: string,
+    attemptSignal?: AbortSignal,
   ) =>
     client.models.generateContentStream({
       model: geminiModel,
       contents: opts.contents as never,
       config: {
+        ...(attemptSignal ? { abortSignal: attemptSignal } : {}),
         ...(opts.systemInstruction ? { systemInstruction: opts.systemInstruction } : {}),
         ...buildThinkingConfig(geminiModel, overrideThinking ?? opts.thinkingLevel),
       },
@@ -608,6 +843,7 @@ export async function streamUnifiedText(opts: {
     allowModelFallback: boolean,
     overrideThinking?: string,
     allowThirdRetry = true,
+    preferPrimaryRetryOnly = false,
   ) => {
     let lastErr: unknown;
     for (const key of geminiKeys) {
@@ -617,35 +853,63 @@ export async function streamUnifiedText(opts: {
         if (allowModelFallback) {
           return await withGeminiStreamFallback(
             preferredModel,
-            (m) => openGeminiWithClient(client, m, overrideThinking),
-            opts.signal,
-            allowThirdRetry,
+            (m, attemptSignal) => openGeminiWithClient(client, m, overrideThinking, attemptSignal),
+            {
+              signal: opts.signal,
+              allowThirdRetry,
+              apiKeyHint: key,
+              preferPrimaryRetryOnly,
+            },
           );
         }
-        const handshakeMs = preferredModel === 'gemini-4-hydrogen' ? 10000 : 7500;
-        const firstAndIterator = await withHandshakeTimeout(
-          (async () => {
-            const iterable = await openGeminiWithClient(client, preferredModel, overrideThinking);
-            const iterator = iterable[Symbol.asyncIterator]();
-            const first = await iterator.next();
-            return { iterator, first };
-          })(),
-          handshakeMs,
-          opts.signal,
-        );
+        const handshakeMs = preferredModel === 'gemini-4-hydrogen' ? 20000 : 16000;
+        const attempt = createAttemptSignal(handshakeMs, opts.signal);
+        let firstAndIterator: {
+          iterator: AsyncIterator<UnifiedStreamChunk>;
+          first: IteratorResult<UnifiedStreamChunk>;
+        };
+        try {
+          firstAndIterator = await withHandshakeTimeout(
+            (async () => {
+              const iterable = await openGeminiWithClient(
+                client,
+                preferredModel,
+                overrideThinking,
+                attempt.signal,
+              );
+              const iterator = iterable[Symbol.asyncIterator]();
+              const first = await iterator.next();
+              return { iterator, first };
+            })(),
+            handshakeMs + 250,
+            opts.signal,
+          );
+          attempt.disarmTimeout();
+        } catch (err) {
+          const timedOut = attempt.didTimeout();
+          attempt.cleanup();
+          if (timedOut) {
+            throw new Error(`AI stream handshake timed out after ${handshakeMs}ms`);
+          }
+          throw err;
+        }
         async function* replayStream(): AsyncGenerator<UnifiedStreamChunk> {
-          if (!firstAndIterator.first.done) yield firstAndIterator.first.value;
-          while (true) {
-            const next = await firstAndIterator.iterator.next();
-            if (next.done) break;
-            yield next.value;
+          try {
+            if (!firstAndIterator.first.done) yield firstAndIterator.first.value;
+            while (true) {
+              const next = await firstAndIterator.iterator.next();
+              if (next.done) break;
+              yield next.value;
+            }
+          } finally {
+            attempt.cleanup();
           }
         }
         return { chunks: replayStream(), modelUsed: preferredModel };
       } catch (err) {
         lastErr = err;
         if (opts.signal?.aborted) throw err;
-        markGeminiKeyFailed(key, err);
+        markGeminiKeyFailed(key, err, preferredModel);
         console.info('[KeyRouter] Switching to next Gemini stream key or provider.');
       }
     }
@@ -670,6 +934,7 @@ export async function streamUnifiedText(opts: {
           true,
           targetModel === 'gpt-4o-mini' ? 'MINIMAL' : opts.thinkingLevel,
           false,
+          true,
         );
       } catch (geminiErr) {
         if (opts.signal?.aborted) throw geminiErr;

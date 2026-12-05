@@ -20,7 +20,7 @@ export const OPENAI_MODELS = [
 export function normalizeApiKey(raw?: string): string {
   const cleaned = (raw || '')
     .trim()
-    .replace(/^(OPENAI_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY)\s*=\s*/i, '')
+    .replace(/^(OPENAI_API_KEY(?:_\d+)?|OPENAI_KEY|CHATGPT_API_KEY(?:_\d+)?|GEMINI_API_KEY(?:_\d+)?|GOOGLE_API_KEY)\s*=\s*/i, '')
     .replace(/^["']|["']$/g, '')
     .replace(/^Bearer\s+/i, '')
     .trim();
@@ -41,10 +41,17 @@ export function parseApiKeyList(...rawValues: Array<string | undefined>): string
   for (const raw of rawValues) {
     if (!raw) continue;
     for (const part of raw.split(/[\r\n,;]+/)) {
-      const cleaned = normalizeApiKey(part);
-      if (cleaned && !seen.has(cleaned)) {
-        seen.add(cleaned);
-        out.push(cleaned);
+      const normalizedPart = normalizeApiKey(part);
+      if (!normalizedPart) continue;
+      const subParts = /\s+sk-/i.test(normalizedPart)
+        ? normalizedPart.split(/\s+/)
+        : [normalizedPart];
+      for (const sub of subParts) {
+        const cleaned = normalizeApiKey(sub);
+        if (cleaned && !seen.has(cleaned)) {
+          seen.add(cleaned);
+          out.push(cleaned);
+        }
       }
     }
   }
@@ -59,10 +66,13 @@ export function resolveOpenAiModel(modelId?: string): 'gpt-4o-mini' | 'gpt-4o' {
   return modelId === 'gpt-4o' ? 'gpt-4o' : 'gpt-4o-mini';
 }
 
-const OPENAI_AUTH_REJECTED_TTL_MS = 24 * 60 * 60 * 1000;
-const OPENAI_QUOTA_REJECTED_TTL_MS = 5 * 60 * 1000;
-const OPENAI_TRANSIENT_REJECTED_TTL_MS = 2 * 60 * 1000;
-const rejectedOpenAiKeys = new Map<string, number>();
+const OPENAI_AUTH_REJECTED_TTL_MS = 15 * 60 * 1000;
+const OPENAI_QUOTA_REJECTED_TTL_MS = 3 * 60 * 1000;
+const OPENAI_TRANSIENT_REJECTED_TTL_MS = 30 * 1000;
+const rejectedOpenAiKeys = new Map<
+  string,
+  { until: number; authDead: boolean; quotaDead?: boolean }
+>();
 let lastOpenAiFailureCategory:
   | 'none'
   | 'auth_error'
@@ -70,6 +80,7 @@ let lastOpenAiFailureCategory:
   | 'rate_limited'
   | 'timeout'
   | 'error' = 'none';
+let lastOpenAiErrorDetail = '';
 
 export function isOpenAiAuthOrQuotaError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : String(err);
@@ -79,6 +90,10 @@ export function isOpenAiAuthOrQuotaError(err: unknown): boolean {
     raw.includes('invalid_api_key') ||
     raw.includes('Incorrect API key') ||
     raw.includes('insufficient_quota') ||
+    raw.includes('credit_balance_exhausted') ||
+    raw.includes('You have no credits remaining') ||
+    raw.includes('billing_hard_limit_reached') ||
+    raw.includes('account_deactivated') ||
     raw.includes('You must provide an API key')
   );
 }
@@ -88,24 +103,50 @@ export function markOpenAiKeyRejected(rawKey: string | undefined, err: unknown):
   if (!cleaned) return;
   const raw = err instanceof Error ? err.message : String(err);
   const name = err instanceof Error ? err.name : '';
-  if (raw.includes('insufficient_quota')) {
+  const maskedDetail = raw.replace(/sk-[A-Za-z0-9_-]{6,}/g, 'sk-***').slice(0, 240);
+  lastOpenAiErrorDetail = maskedDetail;
+  console.warn('[OpenAIKeyNotice]', maskedDetail);
+
+  if (
+    raw.includes('insufficient_quota') ||
+    raw.includes('credit_balance_exhausted') ||
+    raw.includes('You have no credits remaining') ||
+    raw.includes('billing_hard_limit_reached') ||
+    raw.includes('exceeded your current quota')
+  ) {
     lastOpenAiFailureCategory = 'quota_exceeded';
-    rejectedOpenAiKeys.set(cleaned, Date.now() + OPENAI_QUOTA_REJECTED_TTL_MS);
+    rejectedOpenAiKeys.set(cleaned, {
+      until: Date.now() + OPENAI_QUOTA_REJECTED_TTL_MS,
+      authDead: false,
+      quotaDead: true,
+    });
   } else if (isOpenAiAuthOrQuotaError(err)) {
     lastOpenAiFailureCategory = 'auth_error';
-    rejectedOpenAiKeys.set(cleaned, Date.now() + OPENAI_AUTH_REJECTED_TTL_MS);
+    rejectedOpenAiKeys.set(cleaned, {
+      until: Date.now() + OPENAI_AUTH_REJECTED_TTL_MS,
+      authDead: true,
+    });
   } else if (/OpenAI 429/.test(raw)) {
     lastOpenAiFailureCategory = 'rate_limited';
-    rejectedOpenAiKeys.set(cleaned, Date.now() + OPENAI_TRANSIENT_REJECTED_TTL_MS);
+    rejectedOpenAiKeys.set(cleaned, {
+      until: Date.now() + OPENAI_TRANSIENT_REJECTED_TTL_MS,
+      authDead: false,
+    });
   } else if (
     name === 'TimeoutError' ||
     /timed out|timeout|fetch failed|ECONNRESET|ETIMEDOUT/i.test(raw)
   ) {
     lastOpenAiFailureCategory = 'timeout';
-    rejectedOpenAiKeys.set(cleaned, Date.now() + OPENAI_TRANSIENT_REJECTED_TTL_MS);
-  } else if (/OpenAI (500|502|503|504)/.test(raw)) {
+    rejectedOpenAiKeys.set(cleaned, {
+      until: Date.now() + OPENAI_TRANSIENT_REJECTED_TTL_MS,
+      authDead: false,
+    });
+  } else {
     lastOpenAiFailureCategory = 'error';
-    rejectedOpenAiKeys.set(cleaned, Date.now() + OPENAI_TRANSIENT_REJECTED_TTL_MS);
+    rejectedOpenAiKeys.set(cleaned, {
+      until: Date.now() + OPENAI_TRANSIENT_REJECTED_TTL_MS,
+      authDead: false,
+    });
   }
 }
 
@@ -113,21 +154,54 @@ export function getOpenAiFailureCategory(): string {
   return lastOpenAiFailureCategory;
 }
 
+export function getLastOpenAiErrorDetail(): string {
+  return lastOpenAiErrorDetail;
+}
+
 export function isOpenAiKeyUsable(rawKey?: string): boolean {
   const cleaned = normalizeApiKey(rawKey);
   if (!cleaned) return false;
-  const blockedUntil = rejectedOpenAiKeys.get(cleaned);
-  if (blockedUntil && blockedUntil > Date.now()) {
+  const entry = rejectedOpenAiKeys.get(cleaned);
+  if (entry && entry.until > Date.now()) {
     return false;
   }
-  if (blockedUntil) {
+  if (entry) {
     rejectedOpenAiKeys.delete(cleaned);
   }
   return true;
 }
 
+export function getActiveOpenAiKeys(keys: string[]): string[] {
+  const now = Date.now();
+  const active: string[] = [];
+  for (const k of keys) {
+    const cleaned = normalizeApiKey(k);
+    if (!cleaned) continue;
+    const entry = rejectedOpenAiKeys.get(cleaned);
+    if (!entry || entry.until <= now) {
+      if (entry) rejectedOpenAiKeys.delete(cleaned);
+      active.push(cleaned);
+    }
+  }
+  return active;
+}
+
 export function getUsableOpenAiKeys(keys: string[]): string[] {
-  return keys.filter((k) => isOpenAiKeyUsable(k));
+  const now = Date.now();
+  const active: string[] = [];
+  const transientFallback: string[] = [];
+  for (const k of keys) {
+    const cleaned = normalizeApiKey(k);
+    if (!cleaned) continue;
+    const entry = rejectedOpenAiKeys.get(cleaned);
+    if (!entry || entry.until <= now) {
+      if (entry) rejectedOpenAiKeys.delete(cleaned);
+      active.push(cleaned);
+    } else if (!entry.authDead && !entry.quotaDead) {
+      transientFallback.push(cleaned);
+    }
+  }
+  return active.length > 0 ? active : transientFallback;
 }
 
 function buildOpenAiHttpError(status: number, rawBody: string, fallbackText?: string): Error {
@@ -222,10 +296,15 @@ export function toOpenAiMessages(
   for (const item of items) {
     const role: 'user' | 'assistant' = item.role === 'model' || item.role === 'assistant' ? 'assistant' : 'user';
     const parts = Array.isArray(item.parts) ? item.parts : [];
+    const converted = convertPartsToOpenAiContent(parts);
+    if (typeof converted === 'string' && !converted.trim()) continue;
     messages.push({
       role,
-      content: convertPartsToOpenAiContent(parts),
+      content: converted,
     });
+  }
+  if (messages.length === 0 || (messages.length === 1 && messages[0].role === 'system')) {
+    messages.push({ role: 'user', content: 'Hello' });
   }
   return messages;
 }
@@ -338,7 +417,7 @@ export async function openOpenAiChatStream(opts: {
 }): Promise<{ chunks: AsyncIterable<{ text?: string }>; modelUsed: string }> {
   const apiKey = normalizeApiKey(opts.apiKey);
   const model = resolveOpenAiModel(opts.model);
-  const handshakeTimeoutMs = model === 'gpt-4o-mini' ? 6000 : 8000;
+  const handshakeTimeoutMs = model === 'gpt-4o-mini' ? 10000 : 14000;
 
   const handshakeController = new AbortController();
   const handshakeTimer = setTimeout(() => {

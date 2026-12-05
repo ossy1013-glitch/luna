@@ -11,6 +11,7 @@ import {
   generateUnifiedText,
   getDefaultInternalModel,
   getOpenAiApiKeys,
+  hasActiveOpenAiKey,
   hasUsableGeminiKey,
   hasUsableOpenAiKey,
   parseGeminiJson,
@@ -23,6 +24,7 @@ import {
   callOpenAiImageGeneration,
   callOpenAiTranscribe,
   callOpenAiTts,
+  getLastOpenAiErrorDetail,
   getOpenAiFailureCategory,
   getUsableOpenAiKeys,
 } from './server/openai.ts';
@@ -80,12 +82,16 @@ app.use('/api', apiLimiter);
 // Health & model roster
 app.get('/api/health', (_req, res) => {
   const openaiConfigured = hasUsableOpenAiKey();
+  const openaiHealthy = hasActiveOpenAiKey();
+  const totalOpenAiKeys = getOpenAiApiKeys().length;
   res.json({
     ok: true,
     service: 'LUNA AI Platform',
     geminiConfigured: hasUsableGeminiKey(),
     openaiConfigured,
-    openaiStatus: openaiConfigured ? 'ok' : getOpenAiFailureCategory(),
+    openaiKeyCount: totalOpenAiKeys,
+    openaiStatus: openaiHealthy ? 'ok' : getOpenAiFailureCategory(),
+    ...(openaiHealthy ? {} : { openaiDetail: getLastOpenAiErrorDetail() }),
     timestamp: new Date().toISOString(),
     models: SUPPORTED_MODELS,
   });

@@ -21,6 +21,7 @@ import {
   getUsableOpenAiKeys,
   isOpenAiAuthOrQuotaError,
   isOpenAiModel,
+  normalizeApiKey,
   openOpenAiChatStream,
   parseApiKeyList,
   resolveOpenAiModel,
@@ -41,6 +42,10 @@ export interface WorkerEnv {
   OPENAI_API_KEYS?: string;
   OPENAI_API_KEY_2?: string;
   OPENAI_API_KEY_3?: string;
+  OPENAI_API_KEY_4?: string;
+  OPENAI_KEY?: string;
+  CHATGPT_API_KEY?: string;
+  CHATGPT_API_KEYS?: string;
   APP_URL?: string;
   NODE_BACKEND_URL?: string;
 }
@@ -247,6 +252,31 @@ function extractGoogleBearerToken(authHeader: string | null): string | null {
 }
 
 const geminiKeyCooldowns = new Map<string, { until: number; authDead: boolean }>();
+const geminiModelDailyQuota = new Map<string, number>();
+const GEMINI_DAILY_QUOTA_TTL_MS = 15 * 60 * 1000;
+
+function getGeminiModelQuotaKey(rawKey: string | undefined, modelId: string): string {
+  const cleaned = normalizeApiKey(rawKey);
+  return cleaned ? `${cleaned}::${modelId}` : '';
+}
+
+function markGeminiModelDailyQuota(rawKey: string | undefined, modelId: string): void {
+  const quotaKey = getGeminiModelQuotaKey(rawKey, modelId);
+  if (!quotaKey) return;
+  geminiModelDailyQuota.set(quotaKey, Date.now() + GEMINI_DAILY_QUOTA_TTL_MS);
+}
+
+function isGeminiModelQuotaExhausted(rawKey: string | undefined, modelId: string): boolean {
+  const quotaKey = getGeminiModelQuotaKey(rawKey, modelId);
+  if (!quotaKey) return false;
+  const until = geminiModelDailyQuota.get(quotaKey);
+  if (!until) return false;
+  if (until <= Date.now()) {
+    geminiModelDailyQuota.delete(quotaKey);
+    return false;
+  }
+  return true;
+}
 
 function getWorkerGeminiKeys(env: WorkerEnv): string[] {
   return parseApiKeyList(
@@ -264,6 +294,10 @@ function getWorkerOpenAiKeys(env: WorkerEnv): string[] {
     env.OPENAI_API_KEYS,
     env.OPENAI_API_KEY_2,
     env.OPENAI_API_KEY_3,
+    env.OPENAI_API_KEY_4,
+    env.OPENAI_KEY,
+    env.CHATGPT_API_KEY,
+    env.CHATGPT_API_KEYS,
   );
 }
 
@@ -279,15 +313,21 @@ function isGeminiAuthError(err: unknown): boolean {
   );
 }
 
-function markGeminiKeyFailed(rawKey: string | undefined, err: unknown): void {
-  const cleaned = rawKey?.trim() || '';
+function markGeminiKeyFailed(rawKey: string | undefined, err: unknown, modelId?: string): void {
+  const cleaned = normalizeApiKey(rawKey);
   if (!cleaned) return;
   const status = err instanceof ApiError ? err.status : 0;
   const raw = err instanceof Error ? err.message : String(err);
   if (isGeminiAuthError(err)) {
     geminiKeyCooldowns.set(cleaned, { until: Date.now() + 24 * 60 * 60 * 1000, authDead: true });
+  } else if (isDailyQuotaError(err)) {
+    if (modelId) {
+      markGeminiModelDailyQuota(cleaned, modelId);
+    } else {
+      geminiKeyCooldowns.set(cleaned, { until: Date.now() + 5 * 60 * 1000, authDead: false });
+    }
   } else if (status === 429 || raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
-    geminiKeyCooldowns.set(cleaned, { until: Date.now() + 5 * 60 * 1000, authDead: false });
+    geminiKeyCooldowns.set(cleaned, { until: Date.now() + 60 * 1000, authDead: false });
   } else {
     geminiKeyCooldowns.set(cleaned, { until: Date.now() + 15 * 1000, authDead: false });
   }
@@ -519,38 +559,119 @@ function isDailyQuotaError(err: unknown): boolean {
   );
 }
 
+function createAttemptSignal(timeoutMs: number): {
+  signal: AbortSignal;
+  didTimeout: () => boolean;
+  disarmTimeout: () => void;
+  cleanup: () => void;
+} {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new Error(`AI request timed out after ${timeoutMs}ms`));
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    didTimeout: () => timedOut,
+    disarmTimeout: () => clearTimeout(timer),
+    cleanup: () => clearTimeout(timer),
+  };
+}
+
+interface WorkerGeminiFallbackOptions {
+  allowThirdRetry?: boolean;
+  apiKeyHint?: string;
+  preferPrimaryRetryOnly?: boolean;
+}
+
 async function withGeminiFallback<T>(
   primaryModel: string,
-  fn: (modelToUse: string) => Promise<T>,
-  allowThirdRetry = true,
+  fn: (modelToUse: string, attemptNumber: number) => Promise<T>,
+  optsOrRetry: boolean | WorkerGeminiFallbackOptions = true,
 ): Promise<{ result: T; modelUsed: string }> {
+  const opts: WorkerGeminiFallbackOptions =
+    typeof optsOrRetry === 'boolean' ? { allowThirdRetry: optsOrRetry } : optsOrRetry;
+  const allowThirdRetry = opts.allowThirdRetry ?? true;
+  const apiKeyHint = opts.apiKeyHint;
+  const preferPrimaryRetryOnly = Boolean(opts.preferPrimaryRetryOnly);
+
   const secondaryModel =
     primaryModel === 'gemini-4-hydrogen' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
+
+  const primaryExhausted = isGeminiModelQuotaExhausted(apiKeyHint, primaryModel);
+  const secondaryExhausted = isGeminiModelQuotaExhausted(apiKeyHint, secondaryModel);
 
   let primaryError: unknown;
   let secondaryError: unknown;
 
+  if (primaryExhausted && !secondaryExhausted) {
+    try {
+      const result = await fn(secondaryModel, 1);
+      return { result, modelUsed: secondaryModel };
+    } catch (err) {
+      if (isDailyQuotaError(err)) markGeminiModelDailyQuota(apiKeyHint, secondaryModel);
+      throw err;
+    }
+  }
+
   try {
-    const result = await fn(primaryModel);
+    const result = await fn(primaryModel, 1);
     return { result, modelUsed: primaryModel };
   } catch (err) {
     primaryError = err;
+    if (isDailyQuotaError(err)) {
+      markGeminiModelDailyQuota(apiKeyHint, primaryModel);
+    }
     if (!isTransientError(err)) throw err;
   }
 
-  await sleep(60);
-  try {
-    const result = await fn(secondaryModel);
-    return { result, modelUsed: secondaryModel };
-  } catch (err) {
-    secondaryError = err;
-    if (!isTransientError(err)) throw err;
+  if (preferPrimaryRetryOnly) {
+    if (!isDailyQuotaError(primaryError)) {
+      await sleep(60);
+      try {
+        const result = await fn(primaryModel, 2);
+        return { result, modelUsed: primaryModel };
+      } catch (err) {
+        if (isDailyQuotaError(err)) {
+          markGeminiModelDailyQuota(apiKeyHint, primaryModel);
+          primaryError = err;
+        } else {
+          throw err;
+        }
+      }
+    }
+    if (!secondaryExhausted) {
+      await sleep(60);
+      try {
+        const result = await fn(secondaryModel, 2);
+        return { result, modelUsed: secondaryModel };
+      } catch (err) {
+        if (isDailyQuotaError(err)) markGeminiModelDailyQuota(apiKeyHint, secondaryModel);
+        secondaryError = err;
+      }
+    }
+    throw primaryError || secondaryError;
+  }
+
+  if (!secondaryExhausted) {
+    await sleep(60);
+    try {
+      const result = await fn(secondaryModel, 2);
+      return { result, modelUsed: secondaryModel };
+    } catch (err) {
+      secondaryError = err;
+      if (isDailyQuotaError(err)) {
+        markGeminiModelDailyQuota(apiKeyHint, secondaryModel);
+      }
+      if (!isTransientError(err)) throw err;
+    }
   }
 
   const retryModel = allowThirdRetry
     ? !isDailyQuotaError(primaryError)
       ? primaryModel
-      : !isDailyQuotaError(secondaryError)
+      : secondaryError && !isDailyQuotaError(secondaryError)
         ? secondaryModel
         : null
     : null;
@@ -558,9 +679,10 @@ async function withGeminiFallback<T>(
   if (retryModel) {
     await sleep(180);
     try {
-      const result = await fn(retryModel);
+      const result = await fn(retryModel, 3);
       return { result, modelUsed: retryModel };
     } catch (err) {
+      if (isDailyQuotaError(err)) markGeminiModelDailyQuota(apiKeyHint, retryModel);
       if (retryModel === primaryModel) primaryError = err;
       else secondaryError = err;
     }
@@ -589,38 +711,60 @@ function withWorkerTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
 
 async function withGeminiStreamFallback(
   primaryModel: string,
-  openStream: (modelToUse: string) => Promise<Response>,
-  allowThirdRetry = true,
+  openStream: (modelToUse: string, attemptSignal?: AbortSignal) => Promise<Response>,
+  optsOrRetry: boolean | WorkerGeminiFallbackOptions = true,
 ): Promise<{
   reader: ReadableStreamDefaultReader<Uint8Array>;
   firstValue?: Uint8Array;
   modelUsed: string;
 }> {
+  const opts: WorkerGeminiFallbackOptions =
+    typeof optsOrRetry === 'boolean' ? { allowThirdRetry: optsOrRetry } : optsOrRetry;
+
   const { result, modelUsed } = await withGeminiFallback(
     primaryModel,
-    async (modelToUse) => {
-      const handshakeMs = modelToUse === 'gemini-4-hydrogen' ? 10000 : 7500;
-      return await withWorkerTimeout(
-        (async () => {
-          const streamRes = await openStream(modelToUse);
-          const reader = streamRes.body!.getReader();
-          const first = await reader.read();
-          if (!first.done && first.value) {
-            const preview = new TextDecoder().decode(first.value, { stream: true }).trim();
-            if (preview.startsWith('{') && preview.includes('"error"')) {
-              reader.cancel().catch(() => {});
-              throw new ApiError(503, 'GEMINI_STREAM_ERROR', preview);
+    async (modelToUse, attemptNumber) => {
+      const handshakeMs =
+        modelToUse === 'gemini-4-hydrogen'
+          ? 20000
+          : opts.preferPrimaryRetryOnly
+            ? attemptNumber === 1
+              ? 9500
+              : 16000
+            : 16000;
+      const attempt = createAttemptSignal(handshakeMs);
+      try {
+        const res = await withWorkerTimeout(
+          (async () => {
+            const streamRes = await openStream(modelToUse, attempt.signal);
+            const reader = streamRes.body!.getReader();
+            const first = await reader.read();
+            if (!first.done && first.value) {
+              const preview = new TextDecoder().decode(first.value, { stream: true }).trim();
+              if (preview.startsWith('{') && preview.includes('"error"')) {
+                reader.cancel().catch(() => {});
+                throw new ApiError(503, 'GEMINI_STREAM_ERROR', preview);
+              }
             }
-          }
-          return {
-            reader,
-            firstValue: first.done ? undefined : first.value,
-          };
-        })(),
-        handshakeMs,
-      );
+            return {
+              reader,
+              firstValue: first.done ? undefined : first.value,
+            };
+          })(),
+          handshakeMs + 250,
+        );
+        attempt.disarmTimeout();
+        return res;
+      } catch (err) {
+        const timedOut = attempt.didTimeout();
+        attempt.cleanup();
+        if (timedOut) {
+          throw new Error(`AI stream handshake timed out after ${handshakeMs}ms`);
+        }
+        throw err;
+      }
     },
-    allowThirdRetry,
+    opts,
   );
   return {
     reader: result.reader,
@@ -681,6 +825,7 @@ async function callGeminiGenerateContent(
   model: string,
   payload: Record<string, unknown>,
   explicitKey?: string,
+  attemptSignal?: AbortSignal,
 ): Promise<GeminiResponsePayload> {
   const apiKey = (explicitKey || getUsableGeminiKeys(env)[0] || '').trim();
   if (!apiKey) {
@@ -693,7 +838,7 @@ async function callGeminiGenerateContent(
 
   const res = await fetch(`${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:generateContent`, {
     method: 'POST',
-    signal: AbortSignal.timeout(60000),
+    signal: attemptSignal || AbortSignal.timeout(30000),
     headers: {
       'Content-Type': 'application/json',
       'x-goog-api-key': apiKey,
@@ -738,6 +883,7 @@ async function openGeminiStream(
   model: string,
   payload: Record<string, unknown>,
   explicitKey?: string,
+  attemptSignal?: AbortSignal,
 ): Promise<Response> {
   const apiKey = (explicitKey || getUsableGeminiKeys(env)[0] || '').trim();
   if (!apiKey) {
@@ -752,7 +898,7 @@ async function openGeminiStream(
     `${GEMINI_API_BASE}/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`,
     {
       method: 'POST',
-      signal: AbortSignal.timeout(60000),
+      signal: attemptSignal || AbortSignal.timeout(30000),
       headers: {
         'Content-Type': 'application/json',
         'x-goog-api-key': apiKey,
@@ -844,25 +990,42 @@ async function generateUnifiedTextWorker(
   const openAiKeys = getUsableOpenAiKeys(getWorkerOpenAiKeys(env));
   const geminiKeys = getUsableGeminiKeys(env);
 
-  const callGeminiWithKey = async (geminiModel: string, apiKey: string) => {
-    const payload = await callGeminiGenerateContent(
-      env,
-      geminiModel,
-      buildRestPayload({
-        contents: opts.contents,
-        systemInstruction: opts.systemInstruction,
-        generationConfig: {
-          ...buildThinkingConfig(geminiModel, opts.thinkingLevel),
-          ...(opts.jsonMode ? { responseMimeType: 'application/json' } : {}),
-          ...(opts.responseSchema ? { responseSchema: opts.responseSchema } : {}),
-        },
-      }),
-      apiKey,
-    );
-    return {
-      text: extractTextFromPayload(payload).trim(),
-      modelUsed: geminiModel,
-    };
+  const callGeminiWithKey = async (
+    geminiModel: string,
+    apiKey: string,
+    attemptNumber = 1,
+    overrideThinking?: string,
+  ) => {
+    const attemptTimeoutMs = attemptNumber === 1 ? 12000 : 20000;
+    const attempt = createAttemptSignal(attemptTimeoutMs);
+    try {
+      const payload = await callGeminiGenerateContent(
+        env,
+        geminiModel,
+        buildRestPayload({
+          contents: opts.contents,
+          systemInstruction: opts.systemInstruction,
+          generationConfig: {
+            ...buildThinkingConfig(geminiModel, overrideThinking ?? opts.thinkingLevel),
+            ...(opts.jsonMode ? { responseMimeType: 'application/json' } : {}),
+            ...(opts.responseSchema ? { responseSchema: opts.responseSchema } : {}),
+          },
+        }),
+        apiKey,
+        attempt.signal,
+      );
+      return {
+        text: extractTextFromPayload(payload).trim(),
+        modelUsed: geminiModel,
+      };
+    } catch (err) {
+      if (attempt.didTimeout()) {
+        throw new Error(`AI request timed out after ${attemptTimeoutMs}ms`);
+      }
+      throw err;
+    } finally {
+      attempt.cleanup();
+    }
   };
 
   const tryOpenAiPool = async (modelToUse: 'gpt-4o-mini' | 'gpt-4o') => {
@@ -884,20 +1047,31 @@ async function generateUnifiedTextWorker(
     throw lastErr;
   };
 
-  const tryGeminiPool = async (preferredModel: string, allowModelFallback: boolean) => {
+  const tryGeminiPool = async (
+    preferredModel: string,
+    allowModelFallback: boolean,
+    overrideThinking?: string,
+    preferPrimaryRetryOnly = false,
+  ) => {
     let lastErr: unknown;
     for (const key of geminiKeys) {
       try {
         if (allowModelFallback) {
-          const { result, modelUsed } = await withGeminiFallback(preferredModel, async (m) =>
-            (await callGeminiWithKey(m, key)).text,
+          const { result, modelUsed } = await withGeminiFallback(
+            preferredModel,
+            async (m, attemptNumber) =>
+              (await callGeminiWithKey(m, key, attemptNumber, overrideThinking)).text,
+            {
+              apiKeyHint: key,
+              preferPrimaryRetryOnly,
+            },
           );
           return { text: result, modelUsed };
         }
-        return await callGeminiWithKey(preferredModel, key);
+        return await callGeminiWithKey(preferredModel, key, 1, overrideThinking);
       } catch (err) {
         lastErr = err;
-        markGeminiKeyFailed(key, err);
+        markGeminiKeyFailed(key, err, preferredModel);
       }
     }
     throw lastErr;
@@ -915,7 +1089,12 @@ async function generateUnifiedTextWorker(
 
     if (geminiKeys.length > 0) {
       try {
-        return await tryGeminiPool('gemini-3.1-flash-lite', true);
+        return await tryGeminiPool(
+          'gemini-3.1-flash-lite',
+          true,
+          targetModel === 'gpt-4o-mini' ? 'MINIMAL' : opts.thinkingLevel,
+          true,
+        );
       } catch (geminiErr) {
         if (openAiError && !isOpenAiAuthOrQuotaError(openAiError)) throw openAiError;
         throw geminiErr;
@@ -976,7 +1155,12 @@ async function streamUnifiedChunksWorker(
   const openAiKeys = getUsableOpenAiKeys(getWorkerOpenAiKeys(env));
   const geminiKeys = getUsableGeminiKeys(env);
 
-  const openGeminiForKey = (geminiModel: string, apiKey: string, overrideThinking?: string) =>
+  const openGeminiForKey = (
+    geminiModel: string,
+    apiKey: string,
+    overrideThinking?: string,
+    attemptSignal?: AbortSignal,
+  ) =>
     openGeminiStream(
       env,
       geminiModel,
@@ -986,6 +1170,7 @@ async function streamUnifiedChunksWorker(
         generationConfig: buildThinkingConfig(geminiModel, overrideThinking ?? opts.thinkingLevel),
       }),
       apiKey,
+      attemptSignal,
     );
 
   const tryOpenAiStreamPool = async (modelToUse: 'gpt-4o-mini' | 'gpt-4o') => {
@@ -1010,6 +1195,7 @@ async function streamUnifiedChunksWorker(
     allowModelFallback: boolean,
     overrideThinking?: string,
     allowThirdRetry = true,
+    preferPrimaryRetryOnly = false,
   ) => {
     let lastErr: unknown;
     for (const key of geminiKeys) {
@@ -1017,34 +1203,55 @@ async function streamUnifiedChunksWorker(
         if (allowModelFallback) {
           const { reader, firstValue, modelUsed } = await withGeminiStreamFallback(
             preferredModel,
-            (m) => openGeminiForKey(m, key, overrideThinking),
-            allowThirdRetry,
+            (m, attemptSignal) => openGeminiForKey(m, key, overrideThinking, attemptSignal),
+            {
+              allowThirdRetry,
+              apiKeyHint: key,
+              preferPrimaryRetryOnly,
+            },
           );
           return { chunks: geminiStreamToChunks(reader, firstValue), modelUsed };
         }
-        const handshakeMs = preferredModel === 'gemini-4-hydrogen' ? 10000 : 7500;
-        return await withWorkerTimeout(
-          (async () => {
-            const streamRes = await openGeminiForKey(preferredModel, key, overrideThinking);
-            const reader = streamRes.body!.getReader();
-            const first = await reader.read();
-            if (!first.done && first.value) {
-              const preview = new TextDecoder().decode(first.value, { stream: true }).trim();
-              if (preview.startsWith('{') && preview.includes('"error"')) {
-                reader.cancel().catch(() => {});
-                throw new ApiError(503, 'GEMINI_STREAM_ERROR', preview);
+        const handshakeMs = preferredModel === 'gemini-4-hydrogen' ? 20000 : 16000;
+        const attempt = createAttemptSignal(handshakeMs);
+        try {
+          const res = await withWorkerTimeout(
+            (async () => {
+              const streamRes = await openGeminiForKey(
+                preferredModel,
+                key,
+                overrideThinking,
+                attempt.signal,
+              );
+              const reader = streamRes.body!.getReader();
+              const first = await reader.read();
+              if (!first.done && first.value) {
+                const preview = new TextDecoder().decode(first.value, { stream: true }).trim();
+                if (preview.startsWith('{') && preview.includes('"error"')) {
+                  reader.cancel().catch(() => {});
+                  throw new ApiError(503, 'GEMINI_STREAM_ERROR', preview);
+                }
               }
-            }
-            return {
-              chunks: geminiStreamToChunks(reader, first.done ? undefined : first.value),
-              modelUsed: preferredModel,
-            };
-          })(),
-          handshakeMs,
-        );
+              return {
+                chunks: geminiStreamToChunks(reader, first.done ? undefined : first.value),
+                modelUsed: preferredModel,
+              };
+            })(),
+            handshakeMs + 250,
+          );
+          attempt.disarmTimeout();
+          return res;
+        } catch (err) {
+          const timedOut = attempt.didTimeout();
+          attempt.cleanup();
+          if (timedOut) {
+            throw new Error(`AI stream handshake timed out after ${handshakeMs}ms`);
+          }
+          throw err;
+        }
       } catch (err) {
         lastErr = err;
-        markGeminiKeyFailed(key, err);
+        markGeminiKeyFailed(key, err, preferredModel);
       }
     }
     throw lastErr;
@@ -1067,6 +1274,7 @@ async function streamUnifiedChunksWorker(
           true,
           targetModel === 'gpt-4o-mini' ? 'MINIMAL' : opts.thinkingLevel,
           false,
+          true,
         );
       } catch (geminiErr) {
         if (openAiError && !isOpenAiAuthOrQuotaError(openAiError)) throw openAiError;
