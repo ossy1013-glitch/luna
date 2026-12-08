@@ -5,6 +5,7 @@ import {
   Compass,
   FileSearch,
   FileText,
+  Film,
   Globe,
   Image as ImageIcon,
   Layers,
@@ -95,6 +96,7 @@ export function Sidebar({
     { id: 'websites', label: labels.websiteBuilder, icon: Globe },
     { id: 'planning', label: labels.planningMode, icon: ListTodo },
     { id: 'files', label: labels.fileAnalysis, icon: FileSearch },
+    { id: 'promo', label: labels.promoStudio, icon: Film },
   ];
 
   useEffect(() => {

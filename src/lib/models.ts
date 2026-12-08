@@ -35,9 +35,29 @@ export const LUNA_MODELS: LunaModelInfo[] = [
     tier: 'Pro',
     description: 'Flagship LUNA intelligence for complex reasoning, coding, and synthesis',
   },
+  {
+    id: 'openai/gpt-oss-20b',
+    label: 'LUNA Groq Instant',
+    shortLabel: 'Groq Instant',
+    tier: 'Fast',
+    description: 'Ultra-fast Groq inference (GPT-OSS 20B) for instant answers and rapid drafting',
+  },
+  {
+    id: 'openai/gpt-oss-120b',
+    label: 'LUNA Groq Pro',
+    shortLabel: 'Groq Pro',
+    tier: 'Pro',
+    description: 'Flagship Groq reasoning intelligence (GPT-OSS 120B) for deep analysis and coding',
+  },
 ];
 
 export function getLunaModelInfo(modelId?: string): LunaModelInfo {
+  if (modelId === 'llama-3.1-8b-instant') {
+    return LUNA_MODELS.find((m) => m.id === 'openai/gpt-oss-20b') || LUNA_MODELS[0];
+  }
+  if (modelId === 'llama-3.3-70b-versatile' || modelId === 'qwen/qwen3.8-27b') {
+    return LUNA_MODELS.find((m) => m.id === 'openai/gpt-oss-120b') || LUNA_MODELS[0];
+  }
   const found = LUNA_MODELS.find((m) => m.id === modelId);
   return found || LUNA_MODELS[0];
 }

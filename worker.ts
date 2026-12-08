@@ -26,6 +26,18 @@ import {
   parseApiKeyList,
   resolveOpenAiModel,
 } from './server/openai.ts';
+import {
+  GROQ_MODELS,
+  callGroqChatCompletion,
+  callGroqTranscribe,
+  contentsHasImages,
+  getUsableGroqKeys,
+  isGroqAuthOrQuotaError,
+  isGroqModel,
+  openGroqChatStream,
+  parseGroqApiKeysFromEnv,
+  resolveGroqModel,
+} from './server/groq.ts';
 
 interface Fetcher {
   fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
@@ -46,8 +58,14 @@ export interface WorkerEnv {
   OPENAI_KEY?: string;
   CHATGPT_API_KEY?: string;
   CHATGPT_API_KEYS?: string;
+  GROQ_API_KEY?: string;
+  GROQ_API_KEYS?: string;
+  GROQ_API_KEY_2?: string;
+  GROQ_API_KEY_3?: string;
+  Groq_Api?: string;
   APP_URL?: string;
   NODE_BACKEND_URL?: string;
+  [key: string]: unknown;
 }
 
 interface VerifiedUser {
@@ -149,6 +167,7 @@ const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 const ADMIN_EMAIL = 'nity.sama@gmail.com';
 const SUPPORTED_MODELS = [
   ...OPENAI_MODELS,
+  ...GROQ_MODELS,
   {
     id: 'gemini-3.1-flash-lite',
     name: 'LUNA Swift (Ultra Fast)',
@@ -301,6 +320,14 @@ function getWorkerOpenAiKeys(env: WorkerEnv): string[] {
   );
 }
 
+function getWorkerGroqKeys(env: WorkerEnv): string[] {
+  const stringEnv: Record<string, string | undefined> = {};
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v === 'string') stringEnv[k] = v;
+  }
+  return parseGroqApiKeysFromEnv(stringEnv);
+}
+
 function isGeminiAuthError(err: unknown): boolean {
   const status = err instanceof ApiError ? err.status : 0;
   const raw = err instanceof Error ? err.message : String(err);
@@ -358,6 +385,10 @@ function hasUsableOpenAiKey(env: WorkerEnv): boolean {
   return getUsableOpenAiKeys(getWorkerOpenAiKeys(env)).length > 0;
 }
 
+function hasUsableGroqKey(env: WorkerEnv): boolean {
+  return getUsableGroqKeys(getWorkerGroqKeys(env)).length > 0;
+}
+
 function detectPromptLanguage(text?: string): string {
   if (!text) return 'auto';
   if (/[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/.test(text)) return 'ar';
@@ -366,12 +397,15 @@ function detectPromptLanguage(text?: string): string {
 
 function getDefaultInternalModel(env: WorkerEnv): string {
   if (hasUsableGeminiKey(env)) return 'gemini-3.1-flash-lite';
-  return hasUsableOpenAiKey(env) ? 'gpt-4o-mini' : 'gemini-3.1-flash-lite';
+  if (hasUsableOpenAiKey(env)) return 'gpt-4o-mini';
+  if (hasUsableGroqKey(env)) return 'openai/gpt-oss-20b';
+  return 'gemini-3.1-flash-lite';
 }
 
 function resolveModel(requestedModel: string | undefined, env?: WorkerEnv): string {
   if (requestedModel === 'gpt-4o') return 'gpt-4o';
   if (requestedModel === 'gpt-4o-mini') return 'gpt-4o-mini';
+  if (isGroqModel(requestedModel)) return resolveGroqModel(requestedModel);
   if (requestedModel === 'gemini-4-hydrogen') return 'gemini-4-hydrogen';
   if (requestedModel === 'gemini-3.1-flash-lite') return 'gemini-3.1-flash-lite';
   return env ? getDefaultInternalModel(env) : 'gemini-3.1-flash-lite';
@@ -436,7 +470,7 @@ function isTransientError(err: unknown): boolean {
 }
 
 function extractReadableMessage(raw: string): string {
-  let current = raw.replace(/^OpenAI\s+\d+(?:\s*\([^)]+\))?:\s*/i, '').trim();
+  let current = raw.replace(/^(?:OpenAI|Groq)\s+\d+(?:\s*\([^)]+\))?:\s*/i, '').trim();
   for (let i = 0; i < 3; i++) {
     try {
       const parsed = JSON.parse(current) as { error?: { message?: string } | string; message?: string };
@@ -471,7 +505,9 @@ function formatGeminiError(err: unknown): { status: number; message: string; cod
   }
   const raw = err instanceof Error ? err.message : String(err);
   const errName = err instanceof Error ? err.name : '';
-  const clean = extractReadableMessage(raw).replace(/sk-[A-Za-z0-9_-]{6,}/g, 'sk-***');
+  const clean = extractReadableMessage(raw)
+    .replace(/sk-[A-Za-z0-9_-]{6,}/g, 'sk-***')
+    .replace(/gsk_[A-Za-z0-9_-]{6,}/g, 'gsk_***');
   const statusHint = err instanceof ApiError ? err.status : 0;
 
   if (
@@ -489,23 +525,26 @@ function formatGeminiError(err: unknown): { status: number; message: string; cod
 
   if (
     raw.includes('invalid_api_key') ||
+    raw.includes('Invalid API Key') ||
     raw.includes('Incorrect API key') ||
     raw.includes('OpenAI 401') ||
-    raw.includes('OpenAI 403')
+    raw.includes('OpenAI 403') ||
+    raw.includes('Groq 401') ||
+    raw.includes('Groq 403')
   ) {
     return {
       status: 403,
       code: 'API_KEY_ERROR',
       message: clean
-        ? `OpenAI API access error: ${clean}`
-        : 'OpenAI API access requires a valid OPENAI_API_KEY configured in Worker Variables and Secrets.',
+        ? `AI provider access error: ${clean}`
+        : 'AI API access requires a valid API key configured in Worker Variables and Secrets.',
     };
   }
   if (statusHint === 403 || statusHint === 401 || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID') || raw.includes('403')) {
     return {
       status: 403,
       code: 'API_KEY_ERROR',
-      message: 'AI API access requires a valid OPENAI_API_KEY or GEMINI_API_KEY configured in Worker Variables and Secrets.',
+      message: 'AI API access requires a valid API key configured in Worker Variables and Secrets.',
     };
   }
   if (raw.includes('insufficient_quota')) {
@@ -988,7 +1027,9 @@ async function generateUnifiedTextWorker(
 ): Promise<{ text: string; modelUsed: string }> {
   const targetModel = resolveModel(opts.primaryModel, env);
   const openAiKeys = getUsableOpenAiKeys(getWorkerOpenAiKeys(env));
+  const groqKeys = getUsableGroqKeys(getWorkerGroqKeys(env));
   const geminiKeys = getUsableGeminiKeys(env);
+  const hasImages = contentsHasImages(opts.contents);
 
   const callGeminiWithKey = async (
     geminiModel: string,
@@ -1047,6 +1088,25 @@ async function generateUnifiedTextWorker(
     throw lastErr;
   };
 
+  const tryGroqPool = async (modelToUse: string) => {
+    let lastErr: unknown;
+    for (const key of groqKeys) {
+      try {
+        return await callGroqChatCompletion({
+          apiKey: key,
+          model: modelToUse,
+          contents: opts.contents,
+          systemInstruction: opts.systemInstruction,
+          jsonMode: opts.jsonMode,
+          responseSchema: opts.responseSchema,
+        });
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr;
+  };
+
   const tryGeminiPool = async (
     preferredModel: string,
     allowModelFallback: boolean,
@@ -1077,6 +1137,61 @@ async function generateUnifiedTextWorker(
     throw lastErr;
   };
 
+  if (isGroqModel(targetModel)) {
+    if (hasImages) {
+      if (geminiKeys.length > 0) {
+        try {
+          return await tryGeminiPool('gemini-3.1-flash-lite', true, 'MINIMAL', true);
+        } catch {
+          // continue
+        }
+      }
+      if (openAiKeys.length > 0) {
+        try {
+          return await tryOpenAiPool('gpt-4o-mini');
+        } catch {
+          // continue
+        }
+      }
+    }
+
+    let groqError: unknown;
+    if (groqKeys.length > 0) {
+      try {
+        return await tryGroqPool(resolveGroqModel(targetModel));
+      } catch (err) {
+        groqError = err;
+      }
+    }
+
+    if (geminiKeys.length > 0) {
+      try {
+        return await tryGeminiPool(
+          'gemini-3.1-flash-lite',
+          true,
+          targetModel === 'openai/gpt-oss-20b' ? 'MINIMAL' : opts.thinkingLevel,
+          true,
+        );
+      } catch (geminiErr) {
+        if (groqError && !isGroqAuthOrQuotaError(groqError)) throw groqError;
+        if (openAiKeys.length === 0) throw geminiErr;
+      }
+    }
+
+    if (openAiKeys.length > 0) {
+      return await tryOpenAiPool('gpt-4o-mini');
+    }
+
+    throw (
+      groqError ||
+      new ApiError(
+        503,
+        'MISSING_API_KEY',
+        'GROQ_API_KEY is not configured in Cloudflare Workers > Settings > Variables and Secrets.',
+      )
+    );
+  }
+
   if (isOpenAiModel(targetModel)) {
     let openAiError: unknown;
     if (openAiKeys.length > 0) {
@@ -1096,9 +1211,24 @@ async function generateUnifiedTextWorker(
           true,
         );
       } catch (geminiErr) {
+        if (groqKeys.length > 0 && !hasImages) {
+          try {
+            return await tryGroqPool(
+              targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+            );
+          } catch {
+            // fall through
+          }
+        }
         if (openAiError && !isOpenAiAuthOrQuotaError(openAiError)) throw openAiError;
         throw geminiErr;
       }
+    }
+
+    if (groqKeys.length > 0 && !hasImages) {
+      return await tryGroqPool(
+        targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+      );
     }
 
     throw (
@@ -1124,7 +1254,17 @@ async function generateUnifiedTextWorker(
     try {
       return await tryOpenAiPool('gpt-4o-mini');
     } catch (openAiFallbackErr) {
-      if (geminiKeys.length === 0) throw openAiFallbackErr;
+      if (geminiKeys.length === 0 && groqKeys.length === 0) throw openAiFallbackErr;
+    }
+  }
+
+  if (groqKeys.length > 0 && !hasImages) {
+    try {
+      return await tryGroqPool(
+        targetModel === 'gemini-4-hydrogen' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+      );
+    } catch (groqFallbackErr) {
+      if (geminiKeys.length === 0 && openAiKeys.length === 0) throw groqFallbackErr;
     }
   }
 
@@ -1137,7 +1277,7 @@ async function generateUnifiedTextWorker(
     new ApiError(
       503,
       'MISSING_API_KEY',
-      'OPENAI_API_KEY or GEMINI_API_KEY is not configured in Cloudflare Workers > Settings > Variables and Secrets.',
+      'OPENAI_API_KEY, GROQ_API_KEY, or GEMINI_API_KEY is not configured in Cloudflare Workers > Settings > Variables and Secrets.',
     )
   );
 }
@@ -1153,7 +1293,9 @@ async function streamUnifiedChunksWorker(
 ): Promise<{ chunks: AsyncIterable<UnifiedStreamChunk>; modelUsed: string }> {
   const targetModel = resolveModel(opts.primaryModel, env);
   const openAiKeys = getUsableOpenAiKeys(getWorkerOpenAiKeys(env));
+  const groqKeys = getUsableGroqKeys(getWorkerGroqKeys(env));
   const geminiKeys = getUsableGeminiKeys(env);
+  const hasImages = contentsHasImages(opts.contents);
 
   const openGeminiForKey = (
     geminiModel: string,
@@ -1178,6 +1320,23 @@ async function streamUnifiedChunksWorker(
     for (const key of openAiKeys) {
       try {
         return await openOpenAiChatStream({
+          apiKey: key,
+          model: modelToUse,
+          contents: opts.contents,
+          systemInstruction: opts.systemInstruction,
+        });
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr;
+  };
+
+  const tryGroqStreamPool = async (modelToUse: string) => {
+    let lastErr: unknown;
+    for (const key of groqKeys) {
+      try {
+        return await openGroqChatStream({
           apiKey: key,
           model: modelToUse,
           contents: opts.contents,
@@ -1257,6 +1416,62 @@ async function streamUnifiedChunksWorker(
     throw lastErr;
   };
 
+  if (isGroqModel(targetModel)) {
+    if (hasImages) {
+      if (geminiKeys.length > 0) {
+        try {
+          return await tryGeminiStreamPool('gemini-3.1-flash-lite', true, 'MINIMAL', false, true);
+        } catch {
+          // continue
+        }
+      }
+      if (openAiKeys.length > 0) {
+        try {
+          return await tryOpenAiStreamPool('gpt-4o-mini');
+        } catch {
+          // continue
+        }
+      }
+    }
+
+    let groqError: unknown;
+    if (groqKeys.length > 0) {
+      try {
+        return await tryGroqStreamPool(resolveGroqModel(targetModel));
+      } catch (err) {
+        groqError = err;
+      }
+    }
+
+    if (geminiKeys.length > 0) {
+      try {
+        return await tryGeminiStreamPool(
+          'gemini-3.1-flash-lite',
+          true,
+          targetModel === 'openai/gpt-oss-20b' ? 'MINIMAL' : opts.thinkingLevel,
+          false,
+          true,
+        );
+      } catch (geminiErr) {
+        if (groqError && !isGroqAuthOrQuotaError(groqError)) throw groqError;
+        if (openAiKeys.length === 0) throw geminiErr;
+      }
+    }
+
+    if (openAiKeys.length > 0) {
+      return await tryOpenAiStreamPool('gpt-4o-mini');
+    }
+
+    throw (
+      groqError ||
+      new ApiError(
+        503,
+        'MISSING_API_KEY',
+        'GROQ_API_KEY is not configured in Cloudflare Workers > Settings > Variables and Secrets.',
+      )
+    );
+  }
+
   if (isOpenAiModel(targetModel)) {
     let openAiError: unknown;
     if (openAiKeys.length > 0) {
@@ -1277,9 +1492,24 @@ async function streamUnifiedChunksWorker(
           true,
         );
       } catch (geminiErr) {
+        if (groqKeys.length > 0 && !hasImages) {
+          try {
+            return await tryGroqStreamPool(
+              targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+            );
+          } catch {
+            // fall through
+          }
+        }
         if (openAiError && !isOpenAiAuthOrQuotaError(openAiError)) throw openAiError;
         throw geminiErr;
       }
+    }
+
+    if (groqKeys.length > 0 && !hasImages) {
+      return await tryGroqStreamPool(
+        targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+      );
     }
 
     throw (
@@ -1305,7 +1535,17 @@ async function streamUnifiedChunksWorker(
     try {
       return await tryOpenAiStreamPool('gpt-4o-mini');
     } catch (openAiFallbackErr) {
-      if (geminiKeys.length === 0) throw openAiFallbackErr;
+      if (geminiKeys.length === 0 && groqKeys.length === 0) throw openAiFallbackErr;
+    }
+  }
+
+  if (groqKeys.length > 0 && !hasImages) {
+    try {
+      return await tryGroqStreamPool(
+        targetModel === 'gemini-4-hydrogen' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+      );
+    } catch (groqFallbackErr) {
+      if (geminiKeys.length === 0 && openAiKeys.length === 0) throw groqFallbackErr;
     }
   }
 
@@ -1320,7 +1560,7 @@ async function streamUnifiedChunksWorker(
     new ApiError(
       503,
       'MISSING_API_KEY',
-      'OPENAI_API_KEY or GEMINI_API_KEY is not configured in Cloudflare Workers > Settings > Variables and Secrets.',
+      'OPENAI_API_KEY, GROQ_API_KEY, or GEMINI_API_KEY is not configured in Cloudflare Workers > Settings > Variables and Secrets.',
     )
   );
 }
@@ -2771,6 +3011,8 @@ export default {
           runtime: 'cloudflare-workers',
           geminiConfigured: hasUsableGeminiKey(env),
           openaiConfigured: hasUsableOpenAiKey(env),
+          groqConfigured: hasUsableGroqKey(env),
+          groqKeyCount: getWorkerGroqKeys(env).length,
           timestamp: new Date().toISOString(),
           models: SUPPORTED_MODELS,
         });
@@ -4003,8 +4245,9 @@ CRITICAL RULES:
           if (!audioBase64) return jsonResponse({ error: 'Audio data is required.' }, 400);
 
           const openAiKeys = getUsableOpenAiKeys(getWorkerOpenAiKeys(env));
+          const groqKeys = getUsableGroqKeys(getWorkerGroqKeys(env));
           const hasGemini = hasUsableGeminiKey(env);
-          let lastOpenAiErr: unknown;
+          let lastProviderErr: unknown;
 
           for (const openAiKey of openAiKeys) {
             try {
@@ -4012,14 +4255,29 @@ CRITICAL RULES:
                 apiKey: openAiKey,
                 audioBase64,
                 mimeType,
+                language,
               });
               return jsonResponse({ transcript });
             } catch (openAiErr) {
-              lastOpenAiErr = openAiErr;
+              lastProviderErr = openAiErr;
             }
           }
 
-          if (!hasGemini && lastOpenAiErr) throw lastOpenAiErr;
+          for (const groqKey of groqKeys) {
+            try {
+              const transcript = await callGroqTranscribe({
+                apiKey: groqKey,
+                audioBase64,
+                mimeType,
+                language,
+              });
+              return jsonResponse({ transcript });
+            } catch (groqErr) {
+              lastProviderErr = groqErr;
+            }
+          }
+
+          if (!hasGemini && lastProviderErr) throw lastProviderErr;
 
           const response = await runWithWorkerGeminiKeyRotation(env, (apiKey) =>
             callGeminiGenerateContent(
@@ -4134,6 +4392,7 @@ CRITICAL RULES:
           nodeVersion: 'Cloudflare Workers',
           geminiConfigured: hasUsableGeminiKey(env),
           openaiConfigured: hasUsableOpenAiKey(env),
+          groqConfigured: hasUsableGroqKey(env),
           supportedModels: SUPPORTED_MODELS,
           rateLimitPerMinute: 90,
           sandboxTimeoutMs: 1500,

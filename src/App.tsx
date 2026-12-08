@@ -72,6 +72,9 @@ const ImageStudio = lazy(() =>
 const FileAnalysisWorkspace = lazy(() =>
   import('./components/FileAnalysisWorkspace').then((m) => ({ default: m.FileAnalysisWorkspace })),
 );
+const PromoStudio = lazy(() =>
+  import('./components/PromoStudio').then((m) => ({ default: m.PromoStudio })),
+);
 const AdminDashboard = lazy(() =>
   import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard })),
 );
@@ -514,8 +517,7 @@ export default function App() {
                 : prev,
             );
           } else if (payload.type === 'done') {
-            finalModel =
-              model === 'gpt-4o-mini' || model === 'gpt-4o' ? model : payload.model || model;
+            finalModel = payload.model || model;
             finalCitations = payload.citations || [];
           } else if (payload.type === 'error') {
             throw new Error(payload.error || 'AI error.');
@@ -914,6 +916,7 @@ export default function App() {
     presentations: labels.presentationStudio,
     images: labels.imageStudio,
     files: labels.fileAnalysis,
+    promo: labels.promoStudio,
     admin: labels.adminDashboard,
   };
 
@@ -1216,6 +1219,7 @@ export default function App() {
               />
             )}
             {mode === 'files' && <FileAnalysisWorkspace language={preferences.language} />}
+            {mode === 'promo' && <PromoStudio language={preferences.language} />}
             {mode === 'admin' && isAdmin && <AdminDashboard />}
           </Suspense>
         </main>

@@ -10,9 +10,14 @@ import {
   formatGeminiError,
   generateUnifiedText,
   getDefaultInternalModel,
+  getDetectedAiEnvSummary,
+  getGeminiApiKeys,
+  getGroqApiKeys,
   getOpenAiApiKeys,
+  hasActiveGroqKey,
   hasActiveOpenAiKey,
   hasUsableGeminiKey,
+  hasUsableGroqKey,
   hasUsableOpenAiKey,
   parseGeminiJson,
   resolveModel,
@@ -28,6 +33,13 @@ import {
   getOpenAiFailureCategory,
   getUsableOpenAiKeys,
 } from './server/openai.ts';
+import {
+  callGroqTranscribe,
+  fetchGroqModelIds,
+  getGroqFailureCategory,
+  getLastGroqErrorDetail,
+  getUsableGroqKeys,
+} from './server/groq.ts';
 import { performLiveWebSearch, searchWebImages } from './server/webSearch.ts';
 import {
   optionalAuth,
@@ -80,18 +92,33 @@ const apiLimiter = rateLimit({
 app.use('/api', apiLimiter);
 
 // Health & model roster
-app.get('/api/health', (_req, res) => {
+app.get('/api/health', async (req, res) => {
   const openaiConfigured = hasUsableOpenAiKey();
   const openaiHealthy = hasActiveOpenAiKey();
+  const groqConfigured = hasUsableGroqKey();
+  const groqHealthy = hasActiveGroqKey();
   const totalOpenAiKeys = getOpenAiApiKeys().length;
+  const totalGroqKeys = getGroqApiKeys().length;
+  const totalGeminiKeys = getGeminiApiKeys().length;
+  const groqAvailableModels =
+    req.query.probe === 'groq' && totalGroqKeys > 0
+      ? await fetchGroqModelIds(getGroqApiKeys()[0])
+      : undefined;
   res.json({
     ok: true,
     service: 'LUNA AI Platform',
     geminiConfigured: hasUsableGeminiKey(),
+    geminiKeyCount: totalGeminiKeys,
     openaiConfigured,
     openaiKeyCount: totalOpenAiKeys,
     openaiStatus: openaiHealthy ? 'ok' : getOpenAiFailureCategory(),
+    groqConfigured,
+    groqKeyCount: totalGroqKeys,
+    groqStatus: groqHealthy ? 'ok' : getGroqFailureCategory(),
+    ...(groqAvailableModels ? { groqAvailableModels } : {}),
+    detectedAiEnvs: getDetectedAiEnvSummary(),
     ...(openaiHealthy ? {} : { openaiDetail: getLastOpenAiErrorDetail() }),
+    ...(groqHealthy ? {} : { groqDetail: getLastGroqErrorDetail() }),
     timestamp: new Date().toISOString(),
     models: SUPPORTED_MODELS,
   });
@@ -1862,8 +1889,9 @@ app.post('/api/gemini/audio/transcribe', optionalAuth, async (req, res) => {
     }
 
     const openAiKeys = getUsableOpenAiKeys(getOpenAiApiKeys());
+    const groqKeys = getUsableGroqKeys(getGroqApiKeys());
     const hasGemini = hasUsableGeminiKey();
-    let lastOpenAiErr: unknown;
+    let lastProviderErr: unknown;
 
     for (const openAiKey of openAiKeys) {
       try {
@@ -1871,15 +1899,31 @@ app.post('/api/gemini/audio/transcribe', optionalAuth, async (req, res) => {
           apiKey: openAiKey,
           audioBase64,
           mimeType,
+          language,
         });
         res.json({ transcript });
         return;
       } catch (openAiErr) {
-        lastOpenAiErr = openAiErr;
+        lastProviderErr = openAiErr;
       }
     }
 
-    if (!hasGemini && lastOpenAiErr) throw lastOpenAiErr;
+    for (const groqKey of groqKeys) {
+      try {
+        const transcript = await callGroqTranscribe({
+          apiKey: groqKey,
+          audioBase64,
+          mimeType,
+          language,
+        });
+        res.json({ transcript });
+        return;
+      } catch (groqErr) {
+        lastProviderErr = groqErr;
+      }
+    }
+
+    if (!hasGemini && lastProviderErr) throw lastProviderErr;
 
     const response = await runWithGeminiKeyRotation((client) =>
       client.models.generateContent({
@@ -1989,6 +2033,7 @@ app.get('/api/admin/overview', requireAdmin, (req: AuthenticatedRequest, res) =>
     nodeVersion: process.version,
     geminiConfigured: hasUsableGeminiKey(),
     openaiConfigured: hasUsableOpenAiKey(),
+    groqConfigured: hasUsableGroqKey(),
     supportedModels: SUPPORTED_MODELS,
     rateLimitPerMinute: 90,
     sandboxTimeoutMs: 1500,
@@ -2015,6 +2060,11 @@ async function startServer() {
   });
 
   const httpServer = http.createServer(app);
+
+  const promoPublicDir = path.resolve(process.cwd(), 'public/promo');
+  if (fs.existsSync(promoPublicDir)) {
+    app.use('/promo', express.static(promoPublicDir));
+  }
 
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');

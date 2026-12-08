@@ -41,6 +41,7 @@ type TranslationKeys = {
   presentationStudio: string;
   imageStudio: string;
   fileAnalysis: string;
+  promoStudio: string;
   settings: string;
   adminDashboard: string;
   signIn: string;
@@ -86,6 +87,7 @@ const EN: TranslationKeys = {
   presentationStudio: 'Presentation Studio',
   imageStudio: 'Image Generation',
   fileAnalysis: 'File Analysis',
+  promoStudio: 'Ad Video & Growth',
   settings: 'Settings',
   adminDashboard: 'Owner Console',
   signIn: 'Sign In',
@@ -131,6 +133,7 @@ const AR: TranslationKeys = {
   presentationStudio: 'استوديو العروض',
   imageStudio: 'توليد الصور',
   fileAnalysis: 'تحليل الملفات',
+  promoStudio: 'فيديو الإعلان والتسويق',
   settings: 'الإعدادات',
   adminDashboard: 'لوحة المالك',
   signIn: 'تسجيل الدخول',

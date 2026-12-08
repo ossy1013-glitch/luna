@@ -12,6 +12,18 @@ import {
   parseApiKeyList,
   resolveOpenAiModel,
 } from './openai.ts';
+import {
+  GROQ_MODELS,
+  callGroqChatCompletion,
+  contentsHasImages,
+  getActiveGroqKeys,
+  getUsableGroqKeys,
+  isGroqAuthOrQuotaError,
+  isGroqModel,
+  openGroqChatStream,
+  parseGroqApiKeysFromEnv,
+  resolveGroqModel,
+} from './groq.ts';
 
 const geminiClients = new Map<string, GoogleGenAI>();
 const geminiKeyCooldowns = new Map<string, { until: number; authDead: boolean }>();
@@ -42,22 +54,53 @@ export function isGeminiModelQuotaExhausted(rawKey: string | undefined, modelId:
   return true;
 }
 
+function isLikelySystemEnvName(envName: string): boolean {
+  return /^(?:FIREBASE|GOOGLE_CLOUD|GCLOUD|GCP|CLOUD|KUBERNETES|CONTROL_PLANE|NPM|NODE|VITE|PATH|PWD|HOME|HOSTNAME|PORT|APP_URL|FIREBASE_)/i.test(
+    envName,
+  );
+}
+
 export function getGeminiApiKeys(): string[] {
+  const dynamicExtraKeys: Array<string | undefined> = [];
+  for (const [envName, envVal] of Object.entries(process.env)) {
+    if (!envVal || isLikelySystemEnvName(envName)) continue;
+    const isGeminiName = /^(?:GEMINI|GOOGLE_?GEMINI)(?:_?API)?_?KEYS?(?:_[A-Z0-9_]+)?$/i.test(envName);
+    const trimmed = envVal.trim().replace(/^["']|["']$/g, '');
+    const looksLikeGoogleKey = /^AIza[0-9A-Za-z_-]{20,}/.test(trimmed);
+    if (
+      (isGeminiName || (looksLikeGoogleKey && /KEY|API|GEMINI|GOOGLE|LUNA/i.test(envName))) &&
+      ![
+        'GEMINI_API_KEY',
+        'GEMINI_API_KEYS',
+        'GEMINI_API_KEY_2',
+        'GEMINI_API_KEY_3',
+        'GOOGLE_API_KEY',
+      ].includes(envName)
+    ) {
+      dynamicExtraKeys.push(envVal);
+    }
+  }
   return parseApiKeyList(
     process.env.GEMINI_API_KEY,
     process.env.GEMINI_API_KEYS,
     process.env.GEMINI_API_KEY_2,
     process.env.GEMINI_API_KEY_3,
     process.env.GOOGLE_API_KEY,
+    ...dynamicExtraKeys,
   );
 }
 
 export function getOpenAiApiKeys(): string[] {
   const dynamicExtraKeys: Array<string | undefined> = [];
   for (const [envName, envVal] of Object.entries(process.env)) {
+    if (!envVal || isLikelySystemEnvName(envName)) continue;
+    const isOpenAiName = /^(?:OPEN_?AI|CHATGPT|GPT)(?:_?API)?_?KEYS?(?:_[A-Z0-9_]+)?$/i.test(envName);
+    const trimmed = envVal.trim().replace(/^["']|["']$/g, '').replace(/^Bearer\s+/i, '');
+    const looksLikeOpenAiKey =
+      /^sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}/.test(trimmed) &&
+      !/^sk-(?:ant|or)-/i.test(trimmed);
     if (
-      envVal &&
-      /^(?:OPEN_?AI|CHATGPT|GPT)(?:_?API)?_?KEYS?(?:_\d+)?$/i.test(envName) &&
+      (isOpenAiName || (looksLikeOpenAiKey && !/ANTHROPIC|CLAUDE|OPENROUTER/i.test(envName))) &&
       ![
         'OPENAI_API_KEY',
         'OPENAI_API_KEYS',
@@ -83,6 +126,41 @@ export function getOpenAiApiKeys(): string[] {
     process.env.CHATGPT_API_KEYS,
     ...dynamicExtraKeys,
   );
+}
+
+export function getDetectedAiEnvSummary(): Array<{ envName: string; provider: string }> {
+  const results: Array<{ envName: string; provider: string }> = [];
+  for (const [envName, envVal] of Object.entries(process.env)) {
+    if (!envVal || isLikelySystemEnvName(envName)) continue;
+    const trimmed = normalizeApiKey(envVal);
+    if (!trimmed) continue;
+    let provider = '';
+    if (/^AIza/.test(trimmed) || /GEMINI|GOOGLE_API_KEY/i.test(envName)) {
+      provider = 'gemini';
+    } else if (/^sk-ant-/i.test(trimmed) || /ANTHROPIC|CLAUDE/i.test(envName)) {
+      provider = 'anthropic';
+    } else if (/^sk-or-/i.test(trimmed) || /OPENROUTER/i.test(envName)) {
+      provider = 'openrouter';
+    } else if (/^gsk_/i.test(trimmed) || /GROQ/i.test(envName)) {
+      provider = 'groq';
+    } else if (/^xai-/i.test(trimmed) || /\bXAI\b|GROK/i.test(envName)) {
+      provider = 'xai';
+    } else if (/DEEPSEEK/i.test(envName)) {
+      provider = 'deepseek';
+    } else if (/MISTRAL/i.test(envName)) {
+      provider = 'mistral';
+    } else if (/PERPLEXITY|PPLX/i.test(envName) || /^pplx-/i.test(trimmed)) {
+      provider = 'perplexity';
+    } else if (/^sk-/i.test(trimmed) || /OPEN_?AI|CHATGPT|\bGPT\b/i.test(envName)) {
+      provider = 'openai';
+    } else if (/API_?KEY|AI_?KEY/i.test(envName)) {
+      provider = 'other';
+    }
+    if (provider) {
+      results.push({ envName, provider });
+    }
+  }
+  return results;
 }
 
 export function getGeminiClientForKey(apiKey: string): GoogleGenAI {
@@ -151,8 +229,13 @@ export function getUsableGeminiKeys(keys = getGeminiApiKeys()): string[] {
   return active.length > 0 ? active : tempFallback;
 }
 
+export function getGroqApiKeys(): string[] {
+  return parseGroqApiKeysFromEnv(process.env);
+}
+
 export const SUPPORTED_MODELS = [
   ...OPENAI_MODELS,
+  ...GROQ_MODELS,
   {
     id: 'gemini-3.1-flash-lite',
     name: 'LUNA Swift (Ultra Fast)',
@@ -175,6 +258,10 @@ export function getOpenAiApiKey(): string {
   return getUsableOpenAiKeys(getOpenAiApiKeys())[0] || getOpenAiApiKeys()[0] || '';
 }
 
+export function getGroqApiKey(): string {
+  return getUsableGroqKeys(getGroqApiKeys())[0] || getGroqApiKeys()[0] || '';
+}
+
 export function getGeminiApiKey(): string {
   return getUsableGeminiKeys()[0] || getGeminiApiKeys()[0] || '';
 }
@@ -185,6 +272,14 @@ export function hasUsableOpenAiKey(): boolean {
 
 export function hasActiveOpenAiKey(): boolean {
   return getActiveOpenAiKeys(getOpenAiApiKeys()).length > 0;
+}
+
+export function hasUsableGroqKey(): boolean {
+  return getUsableGroqKeys(getGroqApiKeys()).length > 0;
+}
+
+export function hasActiveGroqKey(): boolean {
+  return getActiveGroqKeys(getGroqApiKeys()).length > 0;
 }
 
 export function hasUsableGeminiKey(): boolean {
@@ -199,12 +294,15 @@ export function detectPromptLanguage(text?: string): string {
 
 export function getDefaultInternalModel(): string {
   if (hasUsableGeminiKey()) return 'gemini-3.1-flash-lite';
-  return hasUsableOpenAiKey() ? 'gpt-4o-mini' : 'gemini-3.1-flash-lite';
+  if (hasUsableOpenAiKey()) return 'gpt-4o-mini';
+  if (hasUsableGroqKey()) return 'openai/gpt-oss-20b';
+  return 'gemini-3.1-flash-lite';
 }
 
 export function resolveModel(requestedModel?: string): string {
   if (requestedModel === 'gpt-4o') return 'gpt-4o';
   if (requestedModel === 'gpt-4o-mini') return 'gpt-4o-mini';
+  if (isGroqModel(requestedModel)) return resolveGroqModel(requestedModel);
   if (requestedModel === 'gemini-4-hydrogen') return 'gemini-4-hydrogen';
   if (requestedModel === 'gemini-3.1-flash-lite') return 'gemini-3.1-flash-lite';
   return getDefaultInternalModel();
@@ -640,7 +738,9 @@ export async function generateUnifiedText(opts: {
 }): Promise<{ text: string; modelUsed: string }> {
   const targetModel = resolveModel(opts.primaryModel);
   const openAiKeys = getUsableOpenAiKeys(getOpenAiApiKeys());
+  const groqKeys = getUsableGroqKeys(getGroqApiKeys());
   const geminiKeys = getUsableGeminiKeys();
+  const hasImages = contentsHasImages(opts.contents);
 
   const callGeminiWithClient = async (
     client: GoogleGenAI,
@@ -699,6 +799,29 @@ export async function generateUnifiedText(opts: {
     throw lastErr;
   };
 
+  const tryGroqPool = async (modelToUse: string) => {
+    let lastErr: unknown;
+    for (const key of groqKeys) {
+      if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      try {
+        return await callGroqChatCompletion({
+          apiKey: key,
+          model: modelToUse,
+          contents: opts.contents,
+          systemInstruction: opts.systemInstruction,
+          jsonMode: opts.jsonMode,
+          responseSchema: opts.responseSchema,
+          signal: opts.signal,
+        });
+      } catch (err) {
+        lastErr = err;
+        if (opts.signal?.aborted) throw err;
+        console.info('[KeyRouter] Groq key unavailable, switching to next available key.');
+      }
+    }
+    throw lastErr;
+  };
+
   const tryGeminiPool = async (
     preferredModel: string,
     allowModelFallback: boolean,
@@ -734,6 +857,55 @@ export async function generateUnifiedText(opts: {
     throw lastErr;
   };
 
+  if (isGroqModel(targetModel)) {
+    if (hasImages) {
+      if (geminiKeys.length > 0) {
+        try {
+          return await tryGeminiPool('gemini-3.1-flash-lite', true, 'MINIMAL', true);
+        } catch {
+          // continue to OpenAI/Groq
+        }
+      }
+      if (openAiKeys.length > 0) {
+        try {
+          return await tryOpenAiPool('gpt-4o-mini');
+        } catch {
+          // continue to Groq text fallback
+        }
+      }
+    }
+
+    let groqError: unknown;
+    if (groqKeys.length > 0) {
+      try {
+        return await tryGroqPool(resolveGroqModel(targetModel));
+      } catch (err) {
+        groqError = err;
+        if (opts.signal?.aborted) throw err;
+      }
+    }
+
+    if (geminiKeys.length > 0) {
+      try {
+        return await tryGeminiPool(
+          'gemini-3.1-flash-lite',
+          true,
+          targetModel === 'openai/gpt-oss-20b' ? 'MINIMAL' : opts.thinkingLevel,
+          true,
+        );
+      } catch (geminiErr) {
+        if (opts.signal?.aborted) throw geminiErr;
+        if (groqError && !isGroqAuthOrQuotaError(groqError)) throw groqError;
+      }
+    }
+
+    if (openAiKeys.length > 0) {
+      return await tryOpenAiPool('gpt-4o-mini');
+    }
+
+    throw groqError || new Error('Groq API key is not configured in Settings > Secrets.');
+  }
+
   if (isOpenAiModel(targetModel)) {
     let openAiError: unknown;
     if (openAiKeys.length > 0) {
@@ -755,15 +927,30 @@ export async function generateUnifiedText(opts: {
         );
       } catch (geminiErr) {
         if (opts.signal?.aborted) throw geminiErr;
+        if (groqKeys.length > 0 && !hasImages) {
+          try {
+            return await tryGroqPool(
+              targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+            );
+          } catch {
+            // fall through
+          }
+        }
         if (openAiError && !isOpenAiAuthOrQuotaError(openAiError)) throw openAiError;
         throw geminiErr;
       }
     }
 
+    if (groqKeys.length > 0 && !hasImages) {
+      return await tryGroqPool(
+        targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+      );
+    }
+
     throw openAiError || new Error('OpenAI API key is not configured in Settings > Secrets.');
   }
 
-  // Gemini model selected: rotate across healthy Gemini keys, then fail over to OpenAI pool
+  // Gemini model selected: rotate across healthy Gemini keys, then fail over to OpenAI or Groq pool
   let geminiError: unknown;
   if (geminiKeys.length > 0) {
     try {
@@ -779,7 +966,18 @@ export async function generateUnifiedText(opts: {
       return await tryOpenAiPool('gpt-4o-mini');
     } catch (openAiFallbackErr) {
       if (opts.signal?.aborted) throw openAiFallbackErr;
-      if (geminiKeys.length === 0) throw openAiFallbackErr;
+      if (geminiKeys.length === 0 && groqKeys.length === 0) throw openAiFallbackErr;
+    }
+  }
+
+  if (groqKeys.length > 0 && !hasImages) {
+    try {
+      return await tryGroqPool(
+        targetModel === 'gemini-4-hydrogen' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+      );
+    } catch (groqFallbackErr) {
+      if (opts.signal?.aborted) throw groqFallbackErr;
+      if (geminiKeys.length === 0 && openAiKeys.length === 0) throw groqFallbackErr;
     }
   }
 
@@ -787,7 +985,7 @@ export async function generateUnifiedText(opts: {
     return await tryGeminiPool(targetModel, true);
   }
 
-  throw geminiError || new Error('No AI API key configured. Please add GEMINI_API_KEY or OPENAI_API_KEY in Settings > Secrets.');
+  throw geminiError || new Error('No AI API key configured. Please add GEMINI_API_KEY, OPENAI_API_KEY, or GROQ_API_KEY in Settings > Secrets.');
 }
 
 export async function streamUnifiedText(opts: {
@@ -799,7 +997,9 @@ export async function streamUnifiedText(opts: {
 }): Promise<{ chunks: AsyncIterable<UnifiedStreamChunk>; modelUsed: string }> {
   const targetModel = resolveModel(opts.primaryModel);
   const openAiKeys = getUsableOpenAiKeys(getOpenAiApiKeys());
+  const groqKeys = getUsableGroqKeys(getGroqApiKeys());
   const geminiKeys = getUsableGeminiKeys();
+  const hasImages = contentsHasImages(opts.contents);
 
   const openGeminiWithClient = (
     client: GoogleGenAI,
@@ -833,6 +1033,27 @@ export async function streamUnifiedText(opts: {
         lastErr = err;
         if (opts.signal?.aborted) throw err;
         console.info('[KeyRouter] OpenAI stream key unavailable, switching to next key.');
+      }
+    }
+    throw lastErr;
+  };
+
+  const tryGroqStreamPool = async (modelToUse: string) => {
+    let lastErr: unknown;
+    for (const key of groqKeys) {
+      if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      try {
+        return await openGroqChatStream({
+          apiKey: key,
+          model: modelToUse,
+          contents: opts.contents,
+          systemInstruction: opts.systemInstruction,
+          signal: opts.signal,
+        });
+      } catch (err) {
+        lastErr = err;
+        if (opts.signal?.aborted) throw err;
+        console.info('[KeyRouter] Groq stream key unavailable, switching to next key.');
       }
     }
     throw lastErr;
@@ -916,6 +1137,56 @@ export async function streamUnifiedText(opts: {
     throw lastErr;
   };
 
+  if (isGroqModel(targetModel)) {
+    if (hasImages) {
+      if (geminiKeys.length > 0) {
+        try {
+          return await tryGeminiStreamPool('gemini-3.1-flash-lite', true, 'MINIMAL', false, true);
+        } catch {
+          // continue
+        }
+      }
+      if (openAiKeys.length > 0) {
+        try {
+          return await tryOpenAiStreamPool('gpt-4o-mini');
+        } catch {
+          // continue
+        }
+      }
+    }
+
+    let groqError: unknown;
+    if (groqKeys.length > 0) {
+      try {
+        return await tryGroqStreamPool(resolveGroqModel(targetModel));
+      } catch (err) {
+        groqError = err;
+        if (opts.signal?.aborted) throw err;
+      }
+    }
+
+    if (geminiKeys.length > 0) {
+      try {
+        return await tryGeminiStreamPool(
+          'gemini-3.1-flash-lite',
+          true,
+          targetModel === 'openai/gpt-oss-20b' ? 'MINIMAL' : opts.thinkingLevel,
+          false,
+          true,
+        );
+      } catch (geminiErr) {
+        if (opts.signal?.aborted) throw geminiErr;
+        if (groqError && !isGroqAuthOrQuotaError(groqError)) throw groqError;
+      }
+    }
+
+    if (openAiKeys.length > 0) {
+      return await tryOpenAiStreamPool('gpt-4o-mini');
+    }
+
+    throw groqError || new Error('Groq API key is not configured in Settings > Secrets.');
+  }
+
   if (isOpenAiModel(targetModel)) {
     let openAiError: unknown;
     if (openAiKeys.length > 0) {
@@ -938,15 +1209,30 @@ export async function streamUnifiedText(opts: {
         );
       } catch (geminiErr) {
         if (opts.signal?.aborted) throw geminiErr;
+        if (groqKeys.length > 0 && !hasImages) {
+          try {
+            return await tryGroqStreamPool(
+              targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+            );
+          } catch {
+            // fall through
+          }
+        }
         if (openAiError && !isOpenAiAuthOrQuotaError(openAiError)) throw openAiError;
         throw geminiErr;
       }
     }
 
+    if (groqKeys.length > 0 && !hasImages) {
+      return await tryGroqStreamPool(
+        targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+      );
+    }
+
     throw openAiError || new Error('OpenAI API key is not configured in Settings > Secrets.');
   }
 
-  // Gemini model selected: rotate across healthy Gemini keys, then fail over to OpenAI pool
+  // Gemini model selected: rotate across healthy Gemini keys, then fail over to OpenAI or Groq pool
   let geminiError: unknown;
   if (geminiKeys.length > 0) {
     try {
@@ -962,7 +1248,18 @@ export async function streamUnifiedText(opts: {
       return await tryOpenAiStreamPool('gpt-4o-mini');
     } catch (openAiFallbackErr) {
       if (opts.signal?.aborted) throw openAiFallbackErr;
-      if (geminiKeys.length === 0) throw openAiFallbackErr;
+      if (geminiKeys.length === 0 && groqKeys.length === 0) throw openAiFallbackErr;
+    }
+  }
+
+  if (groqKeys.length > 0 && !hasImages) {
+    try {
+      return await tryGroqStreamPool(
+        targetModel === 'gemini-4-hydrogen' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+      );
+    } catch (groqFallbackErr) {
+      if (opts.signal?.aborted) throw groqFallbackErr;
+      if (geminiKeys.length === 0 && openAiKeys.length === 0) throw groqFallbackErr;
     }
   }
 
@@ -972,11 +1269,11 @@ export async function streamUnifiedText(opts: {
     return await tryGeminiStreamPool(fallbackModel, false);
   }
 
-  throw geminiError || new Error('No AI API key configured. Please add GEMINI_API_KEY or OPENAI_API_KEY in Settings > Secrets.');
+  throw geminiError || new Error('No AI API key configured. Please add GEMINI_API_KEY, OPENAI_API_KEY, or GROQ_API_KEY in Settings > Secrets.');
 }
 
 function extractReadableMessage(raw: string): string {
-  let current = raw.replace(/^OpenAI\s+\d+(?:\s*\([^)]+\))?:\s*/i, '').trim();
+  let current = raw.replace(/^(?:OpenAI|Groq)\s+\d+(?:\s*\([^)]+\))?:\s*/i, '').trim();
   for (let i = 0; i < 3; i++) {
     try {
       const parsed = JSON.parse(current) as { error?: { message?: string } | string; message?: string };
@@ -1003,7 +1300,9 @@ function extractReadableMessage(raw: string): string {
 export function formatGeminiError(err: unknown): { status: number; message: string; code: string; detail?: string } {
   const raw = err instanceof Error ? err.message : String(err);
   const errName = err instanceof Error ? err.name : '';
-  const clean = extractReadableMessage(raw).replace(/sk-[A-Za-z0-9_-]{6,}/g, 'sk-***');
+  const clean = extractReadableMessage(raw)
+    .replace(/sk-[A-Za-z0-9_-]{6,}/g, 'sk-***')
+    .replace(/gsk_[A-Za-z0-9_-]{6,}/g, 'gsk_***');
   const isTimeoutOrAbort =
     errName === 'AbortError' ||
     errName === 'TimeoutError' ||
@@ -1011,7 +1310,7 @@ export function formatGeminiError(err: unknown): { status: number; message: stri
     raw.includes('timed out');
 
   if (!isTimeoutOrAbort) {
-    if (isOpenAiAuthOrQuotaError(err)) {
+    if (isOpenAiAuthOrQuotaError(err) || isGroqAuthOrQuotaError(err)) {
       console.warn('[AIKeyNotice]', clean || raw);
     } else {
       console.error('[AIError]', clean || raw);
@@ -1028,16 +1327,19 @@ export function formatGeminiError(err: unknown): { status: number; message: stri
   }
   if (
     raw.includes('invalid_api_key') ||
+    raw.includes('Invalid API Key') ||
     raw.includes('Incorrect API key') ||
     raw.includes('OpenAI 401') ||
-    raw.includes('OpenAI 403')
+    raw.includes('OpenAI 403') ||
+    raw.includes('Groq 401') ||
+    raw.includes('Groq 403')
   ) {
     return {
       status: 403,
       code: 'API_KEY_ERROR',
       message: clean
-        ? `OpenAI API access error: ${clean}`
-        : 'OpenAI API access requires a valid OPENAI_API_KEY configured in Settings > Secrets.',
+        ? `AI provider access error: ${clean}`
+        : 'AI API access requires a valid API key configured in Settings > Secrets.',
       detail: clean,
     };
   }
@@ -1045,7 +1347,7 @@ export function formatGeminiError(err: unknown): { status: number; message: stri
     return {
       status: 403,
       code: 'API_KEY_ERROR',
-      message: 'AI API access requires a valid OPENAI_API_KEY or GEMINI_API_KEY configured in Settings > Secrets.',
+      message: 'AI API access requires a valid API key configured in Settings > Secrets.',
       detail: clean,
     };
   }

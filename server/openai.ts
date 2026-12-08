@@ -20,7 +20,7 @@ export const OPENAI_MODELS = [
 export function normalizeApiKey(raw?: string): string {
   const cleaned = (raw || '')
     .trim()
-    .replace(/^(OPENAI_API_KEY(?:_\d+)?|OPENAI_KEY|CHATGPT_API_KEY(?:_\d+)?|GEMINI_API_KEY(?:_\d+)?|GOOGLE_API_KEY)\s*=\s*/i, '')
+    .replace(/^(OPENAI_API_KEY(?:_\d+)?|OPENAI_KEY|CHATGPT_API_KEY(?:_\d+)?|GEMINI_API_KEY(?:_\d+)?|GOOGLE_API_KEY|GROQ_API_KEY(?:_\d+)?|Groq_Api)\s*=\s*/i, '')
     .replace(/^["']|["']$/g, '')
     .replace(/^Bearer\s+/i, '')
     .trim();
@@ -28,6 +28,7 @@ export function normalizeApiKey(raw?: string): string {
     !cleaned ||
     cleaned === 'MY_OPENAI_API_KEY' ||
     cleaned === 'MY_GEMINI_API_KEY' ||
+    cleaned === 'MY_GROQ_API_KEY' ||
     /^MY_[A-Z0-9_]+$/.test(cleaned)
   ) {
     return '';
@@ -43,7 +44,7 @@ export function parseApiKeyList(...rawValues: Array<string | undefined>): string
     for (const part of raw.split(/[\r\n,;]+/)) {
       const normalizedPart = normalizeApiKey(part);
       if (!normalizedPart) continue;
-      const subParts = /\s+sk-/i.test(normalizedPart)
+      const subParts = /\s+(?:sk-|gsk_|AIza)/i.test(normalizedPart)
         ? normalizedPart.split(/\s+/)
         : [normalizedPart];
       for (const sub of subParts) {

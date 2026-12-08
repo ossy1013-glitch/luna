@@ -8,6 +8,7 @@ export type WorkspaceMode =
   | 'presentations'
   | 'images'
   | 'files'
+  | 'promo'
   | 'admin';
 
 export type ThemeMode = 'dark' | 'light' | 'system';
