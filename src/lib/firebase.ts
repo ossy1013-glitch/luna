@@ -70,7 +70,7 @@ export const auth = getAuth(app);
 export const DEFAULT_PREFERENCES: UserPreferences = {
   theme: 'system',
   language: 'en',
-  defaultModel: 'gemini-3.1-flash-lite',
+  defaultModel: 'openai/gpt-oss-20b',
   responseStyle: 'balanced',
   voiceName: 'Kore',
   voiceSpeed: 1.0,

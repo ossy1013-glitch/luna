@@ -373,11 +373,14 @@ export async function callGroqChatCompletion(opts: {
       model,
       messages: toGroqMessages(opts.contents, sys),
     };
+    if (model === GROQ_FAST_MODEL) {
+      body.reasoning_effort = 'low';
+    }
     if (opts.jsonMode) {
       body.response_format = { type: 'json_object' };
     }
 
-    const timeoutMs = model === GROQ_FAST_MODEL ? 18000 : 30000;
+    const timeoutMs = model === GROQ_FAST_MODEL ? 14000 : 25000;
     let res: Response;
     try {
       res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -438,7 +441,7 @@ export async function openGroqChatStream(opts: {
   const openOnce = async (
     model: string,
   ): Promise<{ chunks: AsyncIterable<{ text?: string }>; modelUsed: string }> => {
-    const handshakeTimeoutMs = model === GROQ_FAST_MODEL ? 9000 : 14000;
+    const handshakeTimeoutMs = model === GROQ_FAST_MODEL ? 6000 : 12000;
 
     const handshakeController = new AbortController();
     const handshakeTimer = setTimeout(() => {
@@ -468,6 +471,7 @@ export async function openGroqChatStream(opts: {
         body: JSON.stringify({
           model,
           stream: true,
+          ...(model === GROQ_FAST_MODEL ? { reasoning_effort: 'low' } : {}),
           messages: toGroqMessages(opts.contents, opts.systemInstruction),
         }),
       });

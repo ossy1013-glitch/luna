@@ -396,10 +396,10 @@ function detectPromptLanguage(text?: string): string {
 }
 
 function getDefaultInternalModel(env: WorkerEnv): string {
-  if (hasUsableGeminiKey(env)) return 'gemini-3.1-flash-lite';
-  if (hasUsableOpenAiKey(env)) return 'gpt-4o-mini';
   if (hasUsableGroqKey(env)) return 'openai/gpt-oss-20b';
-  return 'gemini-3.1-flash-lite';
+  if (hasUsableOpenAiKey(env)) return 'gpt-4o-mini';
+  if (hasUsableGeminiKey(env)) return 'gemini-3.1-flash-lite';
+  return 'openai/gpt-oss-20b';
 }
 
 function resolveModel(requestedModel: string | undefined, env?: WorkerEnv): string {
@@ -408,7 +408,7 @@ function resolveModel(requestedModel: string | undefined, env?: WorkerEnv): stri
   if (isGroqModel(requestedModel)) return resolveGroqModel(requestedModel);
   if (requestedModel === 'gemini-4-hydrogen') return 'gemini-4-hydrogen';
   if (requestedModel === 'gemini-3.1-flash-lite') return 'gemini-3.1-flash-lite';
-  return env ? getDefaultInternalModel(env) : 'gemini-3.1-flash-lite';
+  return env ? getDefaultInternalModel(env) : 'openai/gpt-oss-20b';
 }
 
 function buildThinkingConfig(
@@ -622,6 +622,7 @@ interface WorkerGeminiFallbackOptions {
   allowThirdRetry?: boolean;
   apiKeyHint?: string;
   preferPrimaryRetryOnly?: boolean;
+  handshakeTimeoutMs?: number;
 }
 
 async function withGeminiFallback<T>(
@@ -764,13 +765,14 @@ async function withGeminiStreamFallback(
     primaryModel,
     async (modelToUse, attemptNumber) => {
       const handshakeMs =
-        modelToUse === 'gemini-4-hydrogen'
+        opts.handshakeTimeoutMs ??
+        (modelToUse === 'gemini-4-hydrogen'
           ? 20000
           : opts.preferPrimaryRetryOnly
             ? attemptNumber === 1
-              ? 9500
-              : 16000
-            : 16000;
+              ? 6500
+              : 12000
+            : 12000);
       const attempt = createAttemptSignal(handshakeMs);
       try {
         const res = await withWorkerTimeout(
@@ -1031,13 +1033,20 @@ async function generateUnifiedTextWorker(
   const geminiKeys = getUsableGeminiKeys(env);
   const hasImages = contentsHasImages(opts.contents);
 
+  const hasAltTextProvider = !hasImages && (groqKeys.length > 0 || openAiKeys.length > 0);
   const callGeminiWithKey = async (
     geminiModel: string,
     apiKey: string,
     attemptNumber = 1,
     overrideThinking?: string,
   ) => {
-    const attemptTimeoutMs = attemptNumber === 1 ? 12000 : 20000;
+    const attemptTimeoutMs = hasAltTextProvider
+      ? geminiModel === 'gemini-4-hydrogen'
+        ? 11000
+        : 6500
+      : attemptNumber === 1
+        ? 12000
+        : 20000;
     const attempt = createAttemptSignal(attemptTimeoutMs);
     try {
       const payload = await callGeminiGenerateContent(
@@ -1202,6 +1211,16 @@ async function generateUnifiedTextWorker(
       }
     }
 
+    if (groqKeys.length > 0 && !hasImages) {
+      try {
+        return await tryGroqPool(
+          targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+        );
+      } catch {
+        // fall through
+      }
+    }
+
     if (geminiKeys.length > 0) {
       try {
         return await tryGeminiPool(
@@ -1211,24 +1230,9 @@ async function generateUnifiedTextWorker(
           true,
         );
       } catch (geminiErr) {
-        if (groqKeys.length > 0 && !hasImages) {
-          try {
-            return await tryGroqPool(
-              targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
-            );
-          } catch {
-            // fall through
-          }
-        }
         if (openAiError && !isOpenAiAuthOrQuotaError(openAiError)) throw openAiError;
         throw geminiErr;
       }
-    }
-
-    if (groqKeys.length > 0 && !hasImages) {
-      return await tryGroqPool(
-        targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
-      );
     }
 
     throw (
@@ -1244,17 +1248,9 @@ async function generateUnifiedTextWorker(
   let geminiError: unknown;
   if (geminiKeys.length > 0) {
     try {
-      return await tryGeminiPool(targetModel, geminiKeys.length === 1);
+      return await tryGeminiPool(targetModel, geminiKeys.length === 1 && !hasAltTextProvider);
     } catch (err) {
       geminiError = err;
-    }
-  }
-
-  if (openAiKeys.length > 0) {
-    try {
-      return await tryOpenAiPool('gpt-4o-mini');
-    } catch (openAiFallbackErr) {
-      if (geminiKeys.length === 0 && groqKeys.length === 0) throw openAiFallbackErr;
     }
   }
 
@@ -1268,8 +1264,18 @@ async function generateUnifiedTextWorker(
     }
   }
 
-  if (geminiKeys.length > 1) {
-    return await tryGeminiPool(targetModel, true);
+  if (openAiKeys.length > 0) {
+    try {
+      return await tryOpenAiPool('gpt-4o-mini');
+    } catch (openAiFallbackErr) {
+      if (geminiKeys.length === 0 && groqKeys.length === 0) throw openAiFallbackErr;
+    }
+  }
+
+  if (geminiKeys.length > 0) {
+    const secondaryGemini =
+      targetModel === 'gemini-4-hydrogen' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
+    return await tryGeminiPool(secondaryGemini, false);
   }
 
   throw (
@@ -1349,12 +1355,14 @@ async function streamUnifiedChunksWorker(
     throw lastErr;
   };
 
+  const hasAltTextProvider = !hasImages && (groqKeys.length > 0 || openAiKeys.length > 0);
   const tryGeminiStreamPool = async (
     preferredModel: string,
     allowModelFallback: boolean,
     overrideThinking?: string,
     allowThirdRetry = true,
     preferPrimaryRetryOnly = false,
+    handshakeMsOverride?: number,
   ) => {
     let lastErr: unknown;
     for (const key of geminiKeys) {
@@ -1367,11 +1375,13 @@ async function streamUnifiedChunksWorker(
               allowThirdRetry,
               apiKeyHint: key,
               preferPrimaryRetryOnly,
+              handshakeTimeoutMs: handshakeMsOverride,
             },
           );
           return { chunks: geminiStreamToChunks(reader, firstValue), modelUsed };
         }
-        const handshakeMs = preferredModel === 'gemini-4-hydrogen' ? 20000 : 16000;
+        const handshakeMs =
+          handshakeMsOverride ?? (preferredModel === 'gemini-4-hydrogen' ? 14000 : 8000);
         const attempt = createAttemptSignal(handshakeMs);
         try {
           const res = await withWorkerTimeout(
@@ -1482,6 +1492,16 @@ async function streamUnifiedChunksWorker(
       }
     }
 
+    if (groqKeys.length > 0 && !hasImages) {
+      try {
+        return await tryGroqStreamPool(
+          targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
+        );
+      } catch {
+        // fall through
+      }
+    }
+
     if (geminiKeys.length > 0) {
       try {
         return await tryGeminiStreamPool(
@@ -1490,26 +1510,12 @@ async function streamUnifiedChunksWorker(
           targetModel === 'gpt-4o-mini' ? 'MINIMAL' : opts.thinkingLevel,
           false,
           true,
+          5500,
         );
       } catch (geminiErr) {
-        if (groqKeys.length > 0 && !hasImages) {
-          try {
-            return await tryGroqStreamPool(
-              targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
-            );
-          } catch {
-            // fall through
-          }
-        }
         if (openAiError && !isOpenAiAuthOrQuotaError(openAiError)) throw openAiError;
         throw geminiErr;
       }
-    }
-
-    if (groqKeys.length > 0 && !hasImages) {
-      return await tryGroqStreamPool(
-        targetModel === 'gpt-4o' ? 'openai/gpt-oss-120b' : 'openai/gpt-oss-20b',
-      );
     }
 
     throw (
@@ -1525,17 +1531,21 @@ async function streamUnifiedChunksWorker(
   let geminiError: unknown;
   if (geminiKeys.length > 0) {
     try {
-      return await tryGeminiStreamPool(targetModel, geminiKeys.length === 1);
+      const fastHandshake = hasAltTextProvider
+        ? targetModel === 'gemini-4-hydrogen'
+          ? 8500
+          : 4500
+        : undefined;
+      return await tryGeminiStreamPool(
+        targetModel,
+        geminiKeys.length === 1 && !hasAltTextProvider,
+        undefined,
+        !hasAltTextProvider,
+        false,
+        fastHandshake,
+      );
     } catch (err) {
       geminiError = err;
-    }
-  }
-
-  if (openAiKeys.length > 0) {
-    try {
-      return await tryOpenAiStreamPool('gpt-4o-mini');
-    } catch (openAiFallbackErr) {
-      if (geminiKeys.length === 0 && groqKeys.length === 0) throw openAiFallbackErr;
     }
   }
 
@@ -1549,7 +1559,15 @@ async function streamUnifiedChunksWorker(
     }
   }
 
-  if (geminiKeys.length > 1) {
+  if (openAiKeys.length > 0) {
+    try {
+      return await tryOpenAiStreamPool('gpt-4o-mini');
+    } catch (openAiFallbackErr) {
+      if (geminiKeys.length === 0 && groqKeys.length === 0) throw openAiFallbackErr;
+    }
+  }
+
+  if (geminiKeys.length > 0) {
     const fallbackModel =
       targetModel === 'gemini-4-hydrogen' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
     return await tryGeminiStreamPool(fallbackModel, false);

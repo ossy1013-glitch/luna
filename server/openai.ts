@@ -68,7 +68,7 @@ export function resolveOpenAiModel(modelId?: string): 'gpt-4o-mini' | 'gpt-4o' {
 }
 
 const OPENAI_AUTH_REJECTED_TTL_MS = 15 * 60 * 1000;
-const OPENAI_QUOTA_REJECTED_TTL_MS = 3 * 60 * 1000;
+const OPENAI_QUOTA_REJECTED_TTL_MS = 15 * 60 * 1000;
 const OPENAI_TRANSIENT_REJECTED_TTL_MS = 30 * 1000;
 const rejectedOpenAiKeys = new Map<
   string,

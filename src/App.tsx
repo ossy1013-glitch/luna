@@ -161,7 +161,7 @@ export default function App() {
   });
 
   const [selectedModel, setSelectedModel] = useState<string>(
-    () => preferences.defaultModel || 'gemini-3.1-flash-lite',
+    () => preferences.defaultModel || 'openai/gpt-oss-20b',
   );
   const [mode, setMode] = useState<WorkspaceMode>('chat');
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -458,6 +458,16 @@ export default function App() {
     let accumulatedText = '';
     let finalModel = model;
     let finalCitations: Citation[] = [];
+    let rafId: number | null = null;
+
+    const flushStreamingDraft = () => {
+      rafId = null;
+      setStreamingDraft((prev) =>
+        prev && prev.conversationId === convId && prev.message.id === assistantMsgId
+          ? { ...prev, message: { ...prev.message, content: accumulatedText } }
+          : prev,
+      );
+    };
 
     try {
       const res = await fetch('/api/gemini/chat', {
@@ -511,11 +521,9 @@ export default function App() {
           }
           if (payload.type === 'chunk') {
             accumulatedText += payload.text || '';
-            setStreamingDraft((prev) =>
-              prev && prev.conversationId === convId && prev.message.id === assistantMsgId
-                ? { ...prev, message: { ...prev.message, content: accumulatedText } }
-                : prev,
-            );
+            if (rafId === null) {
+              rafId = window.requestAnimationFrame(flushStreamingDraft);
+            }
           } else if (payload.type === 'done') {
             finalModel = payload.model || model;
             finalCitations = payload.citations || [];
@@ -531,6 +539,10 @@ export default function App() {
           `Error: ${err instanceof Error ? err.message : 'Unable to generate response.'}`;
       }
     } finally {
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+        rafId = null;
+      }
       setIsStreaming(false);
       abortRef.current = null;
     }
