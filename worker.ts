@@ -18,6 +18,9 @@ import {
   callOpenAiImageGeneration,
   callOpenAiTranscribe,
   callOpenAiTts,
+  getActiveOpenAiKeys,
+  getLastOpenAiErrorDetail,
+  getOpenAiFailureCategory,
   getUsableOpenAiKeys,
   isOpenAiAuthOrQuotaError,
   isOpenAiModel,
@@ -31,6 +34,10 @@ import {
   callGroqChatCompletion,
   callGroqTranscribe,
   contentsHasImages,
+  fetchGroqModelIds,
+  getActiveGroqKeys,
+  getGroqFailureCategory,
+  getLastGroqErrorDetail,
   getUsableGroqKeys,
   isGroqAuthOrQuotaError,
   isGroqModel,
@@ -297,17 +304,62 @@ function isGeminiModelQuotaExhausted(rawKey: string | undefined, modelId: string
   return true;
 }
 
+function isLikelyWorkerSystemEnvName(envName: string): boolean {
+  return /^(?:FIREBASE|GOOGLE_CLOUD|GCLOUD|GCP|CLOUD|CF_|ASSETS|APP_URL|NODE_BACKEND_URL)/i.test(
+    envName,
+  );
+}
+
 function getWorkerGeminiKeys(env: WorkerEnv): string[] {
+  const dynamicExtraKeys: Array<string | undefined> = [];
+  for (const [envName, envVal] of Object.entries(env)) {
+    if (typeof envVal !== 'string' || !envVal || isLikelyWorkerSystemEnvName(envName)) continue;
+    const isGeminiName = /^(?:GEMINI|GOOGLE_?GEMINI)(?:_?API)?_?KEYS?(?:_[A-Z0-9_]+)?$/i.test(envName);
+    const trimmed = envVal.trim().replace(/^["']|["']$/g, '');
+    const looksLikeGoogleKey = /^AIza[0-9A-Za-z_-]{20,}/.test(trimmed);
+    if (
+      (isGeminiName || (looksLikeGoogleKey && /KEY|API|GEMINI|GOOGLE|LUNA/i.test(envName))) &&
+      !['GEMINI_API_KEY', 'GEMINI_API_KEYS', 'GEMINI_API_KEY_2', 'GEMINI_API_KEY_3', 'GOOGLE_API_KEY'].includes(
+        envName,
+      )
+    ) {
+      dynamicExtraKeys.push(envVal);
+    }
+  }
   return parseApiKeyList(
     env.GEMINI_API_KEY,
     env.GEMINI_API_KEYS,
     env.GEMINI_API_KEY_2,
     env.GEMINI_API_KEY_3,
     env.GOOGLE_API_KEY,
+    ...dynamicExtraKeys,
   );
 }
 
 function getWorkerOpenAiKeys(env: WorkerEnv): string[] {
+  const dynamicExtraKeys: Array<string | undefined> = [];
+  for (const [envName, envVal] of Object.entries(env)) {
+    if (typeof envVal !== 'string' || !envVal || isLikelyWorkerSystemEnvName(envName)) continue;
+    const isOpenAiName = /^(?:OPEN_?AI|CHATGPT|GPT)(?:_?API)?_?KEYS?(?:_[A-Z0-9_]+)?$/i.test(envName);
+    const trimmed = envVal.trim().replace(/^["']|["']$/g, '').replace(/^Bearer\s+/i, '');
+    const looksLikeOpenAiKey =
+      /^sk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{16,}/.test(trimmed) && !/^sk-(?:ant|or)-/i.test(trimmed);
+    if (
+      (isOpenAiName || (looksLikeOpenAiKey && !/ANTHROPIC|CLAUDE|OPENROUTER/i.test(envName))) &&
+      ![
+        'OPENAI_API_KEY',
+        'OPENAI_API_KEYS',
+        'OPENAI_API_KEY_2',
+        'OPENAI_API_KEY_3',
+        'OPENAI_API_KEY_4',
+        'OPENAI_KEY',
+        'CHATGPT_API_KEY',
+        'CHATGPT_API_KEYS',
+      ].includes(envName)
+    ) {
+      dynamicExtraKeys.push(envVal);
+    }
+  }
   return parseApiKeyList(
     env.OPENAI_API_KEY,
     env.OPENAI_API_KEYS,
@@ -317,6 +369,7 @@ function getWorkerOpenAiKeys(env: WorkerEnv): string[] {
     env.OPENAI_KEY,
     env.CHATGPT_API_KEY,
     env.CHATGPT_API_KEYS,
+    ...dynamicExtraKeys,
   );
 }
 
@@ -326,6 +379,27 @@ function getWorkerGroqKeys(env: WorkerEnv): string[] {
     if (typeof v === 'string') stringEnv[k] = v;
   }
   return parseGroqApiKeysFromEnv(stringEnv);
+}
+
+function getWorkerDetectedAiEnvSummary(env: WorkerEnv): Array<{ envName: string; provider: string }> {
+  const results: Array<{ envName: string; provider: string }> = [];
+  for (const [envName, envVal] of Object.entries(env)) {
+    if (typeof envVal !== 'string' || !envVal || isLikelyWorkerSystemEnvName(envName)) continue;
+    const trimmed = normalizeApiKey(envVal);
+    if (!trimmed) continue;
+    let provider = '';
+    if (/^AIza/.test(trimmed) || /GEMINI|GOOGLE_API_KEY/i.test(envName)) {
+      provider = 'gemini';
+    } else if (/^gsk_/i.test(trimmed) || /GROQ/i.test(envName)) {
+      provider = 'groq';
+    } else if (/^sk-/i.test(trimmed) || /OPEN_?AI|CHATGPT|\bGPT\b/i.test(envName)) {
+      provider = 'openai';
+    } else if (/API_?KEY|AI_?KEY/i.test(envName)) {
+      provider = 'other';
+    }
+    if (provider) results.push({ envName, provider });
+  }
+  return results;
 }
 
 function isGeminiAuthError(err: unknown): boolean {
@@ -3023,14 +3097,31 @@ export default {
     if (pathname.startsWith('/api/')) {
       // GET /api/health
       if (pathname === '/api/health' && req.method === 'GET') {
+        const openAiKeys = getWorkerOpenAiKeys(env);
+        const groqKeys = getWorkerGroqKeys(env);
+        const geminiKeys = getWorkerGeminiKeys(env);
+        const openaiHealthy = getActiveOpenAiKeys(openAiKeys).length > 0;
+        const groqHealthy = getActiveGroqKeys(groqKeys).length > 0;
+        const groqAvailableModels =
+          url.searchParams.get('probe') === 'groq' && groqKeys.length > 0
+            ? await fetchGroqModelIds(groqKeys[0])
+            : undefined;
         return jsonResponse({
           ok: true,
           service: 'LUNA AI Platform',
           runtime: 'cloudflare-workers',
           geminiConfigured: hasUsableGeminiKey(env),
-          openaiConfigured: hasUsableOpenAiKey(env),
+          geminiKeyCount: geminiKeys.length,
+          openaiConfigured: hasUsableOpenAiKey(env) && openaiHealthy,
+          openaiKeyCount: openAiKeys.length,
+          openaiStatus: openaiHealthy ? 'ok' : getOpenAiFailureCategory(),
           groqConfigured: hasUsableGroqKey(env),
-          groqKeyCount: getWorkerGroqKeys(env).length,
+          groqKeyCount: groqKeys.length,
+          groqStatus: groqHealthy ? 'ok' : getGroqFailureCategory(),
+          ...(groqAvailableModels ? { groqAvailableModels } : {}),
+          detectedAiEnvs: getWorkerDetectedAiEnvSummary(env),
+          ...(openaiHealthy ? {} : { openaiDetail: getLastOpenAiErrorDetail() }),
+          ...(groqHealthy ? {} : { groqDetail: getLastGroqErrorDetail() }),
           timestamp: new Date().toISOString(),
           models: SUPPORTED_MODELS,
         });
