@@ -1383,7 +1383,7 @@ async function streamUnifiedChunksWorker(
     systemInstruction?: string;
     thinkingLevel?: string;
   },
-): Promise<{ chunks: AsyncIterable<UnifiedStreamChunk>; modelUsed: string }> {
+): Promise<{ chunks: AsyncIterable<UnifiedStreamChunk>; modelUsed: string; fallbackReason?: string }> {
   const targetModel = resolveModel(opts.primaryModel, env);
   const openAiKeys = getUsableOpenAiKeys(getWorkerOpenAiKeys(env));
   const groqKeys = getUsableGroqKeys(getWorkerGroqKeys(env));
@@ -1514,17 +1514,28 @@ async function streamUnifiedChunksWorker(
   };
 
   if (isGroqModel(targetModel)) {
+    const summarizeGroqFallback = (err: unknown): string => {
+      const raw = err instanceof Error ? err.message : String(err || '');
+      if (isGroqAuthOrQuotaError(err)) return 'Groq key rejected or quota reached';
+      if (/429|rate_limit/i.test(raw)) return 'Groq rate limited';
+      if (/timed? ?out/i.test(raw)) return 'Groq timed out';
+      if (groqKeys.length === 0) return 'GROQ_API_KEY not configured';
+      return 'Groq temporarily unavailable';
+    };
+
     if (hasImages) {
       if (geminiKeys.length > 0) {
         try {
-          return await tryGeminiStreamPool('gemini-3.1-flash-lite', true, 'MINIMAL', false, true);
+          const res = await tryGeminiStreamPool('gemini-3.1-flash-lite', true, 'MINIMAL', false, true);
+          return { ...res, fallbackReason: 'images require a vision model' };
         } catch {
           // continue
         }
       }
       if (openAiKeys.length > 0) {
         try {
-          return await tryOpenAiStreamPool('gpt-4o-mini');
+          const res = await tryOpenAiStreamPool('gpt-4o-mini');
+          return { ...res, fallbackReason: 'images require a vision model' };
         } catch {
           // continue
         }
@@ -1540,15 +1551,18 @@ async function streamUnifiedChunksWorker(
       }
     }
 
+    const fallbackReason = summarizeGroqFallback(groqError);
+
     if (geminiKeys.length > 0) {
       try {
-        return await tryGeminiStreamPool(
+        const res = await tryGeminiStreamPool(
           'gemini-3.1-flash-lite',
           true,
           targetModel === 'openai/gpt-oss-20b' ? 'MINIMAL' : opts.thinkingLevel,
           false,
           true,
         );
+        return { ...res, fallbackReason };
       } catch (geminiErr) {
         if (groqError && !isGroqAuthOrQuotaError(groqError)) throw groqError;
         if (openAiKeys.length === 0) throw geminiErr;
@@ -1556,7 +1570,8 @@ async function streamUnifiedChunksWorker(
     }
 
     if (openAiKeys.length > 0) {
-      return await tryOpenAiStreamPool('gpt-4o-mini');
+      const res = await tryOpenAiStreamPool('gpt-4o-mini');
+      return { ...res, fallbackReason };
     }
 
     throw (
@@ -3356,6 +3371,7 @@ async function extractStructuredFileTextEdge(fileName: string, mimeType: string,
 function createGeminiSseResponse({
   upstreamStream,
   modelUsed,
+  requestedModel,
   mode,
   initialCitations = [],
   stageMessages = [],
@@ -3363,8 +3379,10 @@ function createGeminiSseResponse({
   upstreamStream: () => Promise<{
     chunks: AsyncIterable<UnifiedStreamChunk>;
     modelUsed: string;
+    fallbackReason?: string;
   }>;
   modelUsed?: string;
+  requestedModel?: string;
   mode: 'chat' | 'research';
   initialCitations?: Array<{ title: string; uri: string }>;
   stageMessages?: string[];
@@ -3382,9 +3400,15 @@ function createGeminiSseResponse({
           writeEvent({ type: 'stage', stage });
         }
 
-        const { chunks, modelUsed: finalModel } = await upstreamStream();
+        const { chunks, modelUsed: finalModel, fallbackReason } = await upstreamStream();
+        const effectiveModel = finalModel || modelUsed || requestedModel || 'openai/gpt-oss-20b';
         if (mode === 'chat') {
-          writeEvent({ type: 'meta', model: finalModel || modelUsed || 'gemini-3.1-flash-lite' });
+          writeEvent({
+            type: 'meta',
+            model: effectiveModel,
+            ...(requestedModel ? { requestedModel } : {}),
+            ...(fallbackReason ? { fallbackReason } : {}),
+          });
         }
         const citationsMap = new Map<string, { title: string; uri: string }>(
           initialCitations.map((c) => [c.uri, c]),
@@ -3406,7 +3430,9 @@ function createGeminiSseResponse({
         if (mode === 'chat') {
           writeEvent({
             type: 'done',
-            model: finalModel || modelUsed || 'gemini-3.1-flash-lite',
+            model: effectiveModel,
+            ...(requestedModel ? { requestedModel } : {}),
+            ...(fallbackReason ? { fallbackReason } : {}),
             citations: Array.from(citationsMap.values()),
           });
         } else {
@@ -3641,6 +3667,8 @@ export default {
 
         return createGeminiSseResponse({
           mode: 'chat',
+          modelUsed: selectedModel,
+          requestedModel: selectedModel,
           initialCitations: searchCitations,
           upstreamStream: () =>
             streamUnifiedChunksWorker(env, {

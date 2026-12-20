@@ -72,6 +72,8 @@ export interface ChatMessage {
   content: string;
   reasoningSummary?: string;
   model?: string;
+  requestedModel?: string;
+  fallbackReason?: string;
   parentMessageId?: string;
   citations?: Citation[];
   attachments?: Array<{ name: string; mimeType: string; size: number }>;

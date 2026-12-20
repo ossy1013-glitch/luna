@@ -368,10 +368,7 @@ export function ChatWorkspace({
   const isMultiline = input.includes('\n') || input.length > 72;
   const hasPayload = Boolean(input.trim() || attachments.length > 0);
   const currentModelInfo = getLunaModelInfo(selectedModel);
-  const compactModelLabel =
-    selectedModel === LUNA_MODELS[0]?.id
-      ? 'Auto'
-      : currentModelInfo.label.replace(/^LUNA\s+/i, '').slice(0, 14);
+  const compactModelLabel = currentModelInfo.shortLabel || currentModelInfo.label.replace(/^LUNA\s+/i, '').slice(0, 14);
 
   const renderComposer = (centered: boolean) => (
     <div className="w-full">
@@ -768,6 +765,11 @@ export function ChatWorkspace({
             const isLatestMessage = msgIndex === messages.length - 1;
             const feedback = feedbackMap[msg.id];
             const msgModelInfo = getLunaModelInfo(msg.model || selectedModel);
+            const requestedInfo =
+              msg.requestedModel && msg.requestedModel !== msg.model
+                ? getLunaModelInfo(msg.requestedModel)
+                : null;
+            const isGroqAnswer = msgModelInfo.provider === 'groq';
 
             return (
               <div
@@ -782,12 +784,24 @@ export function ChatWorkspace({
                       variant="circle"
                       isAnswering={isLastAssistantStreaming}
                     />
+                    {isGroqAnswer && (
+                      <span
+                        className="inline-block w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"
+                        aria-hidden="true"
+                      />
+                    )}
                     <span className="font-display font-medium text-[#1A1D26] dark:text-[#EFF2F7]">
                       {msgModelInfo.label}
                     </span>
                     {msgModelInfo.engineName !== msgModelInfo.label && (
                       <span className="text-[11px] text-[#5A6375] dark:text-[#98A2B3]">
                         · {msgModelInfo.engineName}
+                      </span>
+                    )}
+                    {requestedInfo && requestedInfo.provider !== msgModelInfo.provider && (
+                      <span className="text-[11px] text-[#8B93A7] dark:text-[#7D8597]">
+                        · switched from {requestedInfo.shortLabel}
+                        {msg.fallbackReason ? ` (${msg.fallbackReason})` : ''}
                       </span>
                     )}
                   </div>

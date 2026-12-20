@@ -1004,7 +1004,7 @@ export async function streamUnifiedText(opts: {
   systemInstruction?: string;
   thinkingLevel?: string;
   signal?: AbortSignal;
-}): Promise<{ chunks: AsyncIterable<UnifiedStreamChunk>; modelUsed: string }> {
+}): Promise<{ chunks: AsyncIterable<UnifiedStreamChunk>; modelUsed: string; fallbackReason?: string }> {
   const targetModel = resolveModel(opts.primaryModel);
   const openAiKeys = getUsableOpenAiKeys(getOpenAiApiKeys());
   const groqKeys = getUsableGroqKeys(getGroqApiKeys());
@@ -1152,17 +1152,28 @@ export async function streamUnifiedText(opts: {
   };
 
   if (isGroqModel(targetModel)) {
+    const summarizeGroqFallback = (err: unknown): string => {
+      const raw = err instanceof Error ? err.message : String(err || '');
+      if (isGroqAuthOrQuotaError(err)) return 'Groq key rejected or quota reached';
+      if (/429|rate_limit/i.test(raw)) return 'Groq rate limited';
+      if (/timed? ?out/i.test(raw)) return 'Groq timed out';
+      if (groqKeys.length === 0) return 'GROQ_API_KEY not configured';
+      return 'Groq temporarily unavailable';
+    };
+
     if (hasImages) {
       if (geminiKeys.length > 0) {
         try {
-          return await tryGeminiStreamPool('gemini-3.1-flash-lite', true, 'MINIMAL', false, true);
+          const res = await tryGeminiStreamPool('gemini-3.1-flash-lite', true, 'MINIMAL', false, true);
+          return { ...res, fallbackReason: 'images require a vision model' };
         } catch {
           // continue
         }
       }
       if (openAiKeys.length > 0) {
         try {
-          return await tryOpenAiStreamPool('gpt-4o-mini');
+          const res = await tryOpenAiStreamPool('gpt-4o-mini');
+          return { ...res, fallbackReason: 'images require a vision model' };
         } catch {
           // continue
         }
@@ -1179,15 +1190,18 @@ export async function streamUnifiedText(opts: {
       }
     }
 
+    const fallbackReason = summarizeGroqFallback(groqError);
+
     if (geminiKeys.length > 0) {
       try {
-        return await tryGeminiStreamPool(
+        const res = await tryGeminiStreamPool(
           'gemini-3.1-flash-lite',
           true,
           targetModel === 'openai/gpt-oss-20b' ? 'MINIMAL' : opts.thinkingLevel,
           false,
           true,
         );
+        return { ...res, fallbackReason };
       } catch (geminiErr) {
         if (opts.signal?.aborted) throw geminiErr;
         if (groqError && !isGroqAuthOrQuotaError(groqError)) throw groqError;
@@ -1195,7 +1209,8 @@ export async function streamUnifiedText(opts: {
     }
 
     if (openAiKeys.length > 0) {
-      return await tryOpenAiStreamPool('gpt-4o-mini');
+      const res = await tryOpenAiStreamPool('gpt-4o-mini');
+      return { ...res, fallbackReason };
     }
 
     throw groqError || new Error('Groq API key is not configured in Settings > Secrets.');

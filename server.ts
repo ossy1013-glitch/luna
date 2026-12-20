@@ -262,7 +262,7 @@ app.post('/api/gemini/chat', optionalAuth, async (req: AuthenticatedRequest, res
       }
     }
 
-    const { chunks: stream, modelUsed } = await streamUnifiedText({
+    const { chunks: stream, modelUsed, fallbackReason } = await streamUnifiedText({
       primaryModel: selectedModel,
       contents: finalContents,
       systemInstruction,
@@ -271,7 +271,14 @@ app.post('/api/gemini/chat', optionalAuth, async (req: AuthenticatedRequest, res
     });
 
     if (!controller.signal.aborted) {
-      res.write(`data: ${JSON.stringify({ type: 'meta', model: modelUsed })}\n\n`);
+      res.write(
+        `data: ${JSON.stringify({
+          type: 'meta',
+          model: modelUsed,
+          requestedModel: selectedModel,
+          ...(fallbackReason ? { fallbackReason } : {}),
+        })}\n\n`,
+      );
     }
 
     const citationsMap = new Map<string, { title: string; uri: string }>(
@@ -300,6 +307,8 @@ app.post('/api/gemini/chat', optionalAuth, async (req: AuthenticatedRequest, res
         `data: ${JSON.stringify({
           type: 'done',
           model: modelUsed,
+          requestedModel: selectedModel,
+          ...(fallbackReason ? { fallbackReason } : {}),
           citations: Array.from(citationsMap.values()),
         })}\n\n`,
       );

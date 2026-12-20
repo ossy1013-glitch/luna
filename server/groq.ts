@@ -23,17 +23,34 @@ export const GROQ_MODELS = [
 ] as const;
 
 export function isGroqModel(modelId?: string): boolean {
+  if (!modelId) return false;
+  const id = modelId.toLowerCase();
   return (
-    modelId === GROQ_FAST_MODEL ||
-    modelId === GROQ_PRO_MODEL ||
-    modelId === 'llama-3.1-8b-instant' ||
-    modelId === 'llama-3.3-70b-versatile'
+    id === GROQ_FAST_MODEL ||
+    id === GROQ_PRO_MODEL ||
+    id.startsWith('openai/gpt-oss') ||
+    id.startsWith('llama-3') ||
+    id.startsWith('meta-llama/') ||
+    id.startsWith('qwen/') ||
+    id.startsWith('moonshotai/') ||
+    id.startsWith('allam-') ||
+    id.startsWith('mixtral-') ||
+    id.startsWith('gemma2-') ||
+    id.startsWith('deepseek-') ||
+    id.startsWith('groq/')
   );
 }
 
 export function resolveGroqModel(modelId?: string): string {
+  if (!modelId) return GROQ_FAST_MODEL;
   if (modelId === GROQ_FAST_MODEL || modelId === 'llama-3.1-8b-instant') {
     return GROQ_FAST_MODEL;
+  }
+  if (modelId === GROQ_PRO_MODEL || modelId === 'llama-3.3-70b-versatile') {
+    return GROQ_PRO_MODEL;
+  }
+  if (isGroqModel(modelId)) {
+    return modelId;
   }
   return GROQ_PRO_MODEL;
 }
@@ -368,19 +385,22 @@ export async function callGroqChatCompletion(opts: {
     sys = `${sys}${suffix}`.trim();
   }
 
-  const runOnce = async (model: string): Promise<{ text: string; modelUsed: string }> => {
+  const runOnce = async (
+    model: string,
+    includeReasoningEffort = true,
+  ): Promise<{ text: string; modelUsed: string }> => {
     const body: Record<string, unknown> = {
       model,
       messages: toGroqMessages(opts.contents, sys),
     };
-    if (model === GROQ_FAST_MODEL) {
+    if (includeReasoningEffort && model === GROQ_FAST_MODEL) {
       body.reasoning_effort = 'low';
     }
     if (opts.jsonMode) {
       body.response_format = { type: 'json_object' };
     }
 
-    const timeoutMs = model === GROQ_FAST_MODEL ? 14000 : 25000;
+    const timeoutMs = model === GROQ_FAST_MODEL ? 16000 : 25000;
     let res: Response;
     try {
       res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -401,6 +421,14 @@ export async function callGroqChatCompletion(opts: {
 
     const rawText = await res.text();
     if (!res.ok) {
+      if (
+        res.status === 400 &&
+        includeReasoningEffort &&
+        /reasoning_effort|unsupported/i.test(rawText) &&
+        !opts.signal?.aborted
+      ) {
+        return await runOnce(model, false);
+      }
       const err = buildGroqHttpError(res.status, rawText, res.statusText);
       markGroqKeyRejected(apiKey, err);
       throw err;
@@ -421,7 +449,7 @@ export async function callGroqChatCompletion(opts: {
     if (isGroqModelNotFoundError(err) && !opts.signal?.aborted) {
       const fallbackModel = await pickFallbackGroqChatModel(apiKey, requestedModel);
       if (fallbackModel) {
-        return await runOnce(fallbackModel);
+        return await runOnce(fallbackModel, false);
       }
     }
     throw err;
@@ -440,8 +468,9 @@ export async function openGroqChatStream(opts: {
 
   const openOnce = async (
     model: string,
+    includeReasoningEffort = true,
   ): Promise<{ chunks: AsyncIterable<{ text?: string }>; modelUsed: string }> => {
-    const handshakeTimeoutMs = model === GROQ_FAST_MODEL ? 6000 : 12000;
+    const handshakeTimeoutMs = model === GROQ_FAST_MODEL ? 12000 : 18000;
 
     const handshakeController = new AbortController();
     const handshakeTimer = setTimeout(() => {
@@ -471,13 +500,23 @@ export async function openGroqChatStream(opts: {
         body: JSON.stringify({
           model,
           stream: true,
-          ...(model === GROQ_FAST_MODEL ? { reasoning_effort: 'low' } : {}),
+          ...(includeReasoningEffort && model === GROQ_FAST_MODEL ? { reasoning_effort: 'low' } : {}),
           messages: toGroqMessages(opts.contents, opts.systemInstruction),
         }),
       });
 
       if (!res.ok || !res.body) {
         const errText = await res.text().catch(() => '');
+        if (
+          res.status === 400 &&
+          includeReasoningEffort &&
+          /reasoning_effort|unsupported/i.test(errText) &&
+          !opts.signal?.aborted
+        ) {
+          clearTimeout(handshakeTimer);
+          opts.signal?.removeEventListener('abort', onParentAbort);
+          return await openOnce(model, false);
+        }
         const err = buildGroqHttpError(res.status, errText, res.statusText);
         markGroqKeyRejected(apiKey, err);
         throw err;
@@ -555,7 +594,7 @@ export async function openGroqChatStream(opts: {
     if (isGroqModelNotFoundError(err) && !opts.signal?.aborted) {
       const fallbackModel = await pickFallbackGroqChatModel(apiKey, requestedModel);
       if (fallbackModel) {
-        return await openOnce(fallbackModel);
+        return await openOnce(fallbackModel, false);
       }
     }
     throw err;

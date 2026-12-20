@@ -448,6 +448,8 @@ export default function App() {
 
     let accumulatedText = '';
     let finalModel = model;
+    let finalRequestedModel = model;
+    let finalFallbackReason: string | undefined;
     let finalCitations: Citation[] = [];
     let rafId: number | null = null;
 
@@ -504,7 +506,15 @@ export default function App() {
 
         for (const line of lines) {
           if (!line.startsWith('data: ')) continue;
-          let payload: { type?: string; text?: string; model?: string; citations?: Citation[]; error?: string };
+          let payload: {
+            type?: string;
+            text?: string;
+            model?: string;
+            requestedModel?: string;
+            fallbackReason?: string;
+            citations?: Citation[];
+            error?: string;
+          };
           try {
             payload = JSON.parse(line.slice(6));
           } catch {
@@ -512,11 +522,18 @@ export default function App() {
           }
           if (payload.type === 'meta' && payload.model) {
             finalModel = payload.model;
+            if (payload.requestedModel) finalRequestedModel = payload.requestedModel;
+            if (payload.fallbackReason) finalFallbackReason = payload.fallbackReason;
             setStreamingDraft((prev) =>
               prev && prev.message.id === assistantMsgId
                 ? {
                     ...prev,
-                    message: { ...prev.message, model: finalModel },
+                    message: {
+                      ...prev.message,
+                      model: finalModel,
+                      requestedModel: finalRequestedModel,
+                      fallbackReason: finalFallbackReason,
+                    },
                   }
                 : prev,
             );
@@ -527,6 +544,8 @@ export default function App() {
             }
           } else if (payload.type === 'done') {
             finalModel = payload.model || finalModel || model;
+            if (payload.requestedModel) finalRequestedModel = payload.requestedModel;
+            if (payload.fallbackReason) finalFallbackReason = payload.fallbackReason;
             finalCitations = payload.citations || [];
           } else if (payload.type === 'error') {
             throw new Error(payload.error || 'AI error.');
@@ -552,6 +571,8 @@ export default function App() {
       ...placeholderAssistant,
       content: accumulatedText || 'Stopped.',
       model: finalModel,
+      requestedModel: finalRequestedModel,
+      ...(finalFallbackReason ? { fallbackReason: finalFallbackReason } : {}),
       citations: finalCitations,
     };
 
