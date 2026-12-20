@@ -92,12 +92,27 @@ export function detectDirectFileIntent(text: string): 'pdf' | 'docx' | 'pptx' | 
   const normalized = text.trim().toLowerCase();
   if (!normalized || normalized.length < 6) return null;
 
-  const isQuestionAboutFormat =
-    /^(what is|how does|why is|explain what|ما هو|ما هي|كيف يعمل)\b/i.test(normalized) &&
+  // Never trigger file generation for yes/no capability questions or informational questions
+  const isInfoQuestion =
+    /^(what is|what are|how does|how do|why is|explain what|tell me about|ما هو|ما هي|كيف يعمل)\b/i.test(
+      normalized,
+    ) &&
     !/\b(create|generate|make|build|export|write|produce|draft|convert|save|انشئ|أنشئ|اعمل|اكتب|اصنع|حول|صدر|صمم)\b/i.test(
       normalized,
     );
-  if (isQuestionAboutFormat) return null;
+  if (isInfoQuestion) return null;
+
+  const isCapabilityQuestion =
+    /^(do\s+(?:you|u)|does\s+(?:this|luna|it|the app)|did\s+(?:you|u)|are\s+(?:you|u)\s+(?:able\s+to|capable\s+of|making|creating)|r\s+u\s+(?:able\s+to|making|creating)|is\s+(?:it|luna)\s+able\s+to|is\s+there\s+a\s+way\s+to|هل\s+(?:يمكنك|تستطيع|تقدر|تعمل|تسوي|تنشئ|تصمم|بتعمل|بتسوي))/i.test(
+      normalized,
+    );
+  if (isCapabilityQuestion) return null;
+
+  const isPoliteCapabilityOnly =
+    /^(?:can|could|would|will)\s+(?:you|u)\s+(?:even\s+)?(?:make|create|generate|build|do|export|design|produce)\s+(?:a\s+|an\s+|some\s+)?(?:presentations?|slides?|slide decks?|powerpoints?|pptx|ppts?|pdfs?|word documents?|word docs?|docx)\s*\??$/i.test(
+      normalized,
+    );
+  if (isPoliteCapabilityOnly) return null;
 
   const hasActionVerb =
     /\b(create|generate|make|build|export|write|produce|draft|prepare|download|give me|convert|save|turn .* into)\b/i.test(
@@ -124,6 +139,23 @@ export function detectDirectFileIntent(text: string): 'pdf' | 'docx' | 'pptx' | 
   }
 
   return null;
+}
+
+export function detectHideLunaBranding(text: string): boolean {
+  const normalized = (text || '').trim().toLowerCase();
+  if (!normalized) return false;
+  return (
+    /\b(without|no|remove|erase|delete|hide|strip|omit|drop|exclude|skip)\s+(the\s+)?(luna(?:\s*ai)?|luna\s+header|luna\s+part|luna\s+branding|luna\s+logo|luna\s+banner|branding|logo|watermark|header\s+logo)\b/i.test(
+      normalized,
+    ) ||
+    /\b(erase|remove|delete|hide)\s+(the\s+)?(top|above|upper)\s+(luna|banner|header|logo)\b/i.test(
+      normalized,
+    ) ||
+    /\b(unbranded|white[\s-]?label|no\s+brand(?:ing)?|clean\s+no\s+luna)\b/i.test(normalized) ||
+    /(بدون|بلا|ازالة|إزالة|امسح|مسح|شيل|احذف|حذف|اخفي|إخفاء)\s+(شعار\s+|اسم\s+|كلمة\s+|جزء\s+|بانر\s+|رأس\s+|ترويسة\s+)?(لونا|luna|الشعار|العلامة التجارية)/i.test(
+      normalized,
+    )
+  );
 }
 
 export function triggerBase64Download(base64: string, mimeType: string, filename: string): void {
@@ -180,6 +212,7 @@ export async function generateDirectFile({
       language,
       contextText,
       useWebSearch,
+      hideLunaBranding: detectHideLunaBranding(prompt),
       skipBinary: Boolean(googleToken && format === 'pptx'),
     }),
   });
@@ -192,7 +225,13 @@ export async function generateDirectFile({
   let mimeType = String(data.mimeType || 'application/octet-stream');
   let filename = String(data.filename || `luna-output.${format}`);
   let sizeBytes = Number(data.sizeBytes || 0);
-  const sources = Array.isArray(data.sources) ? (data.sources as Array<{ title: string; uri: string }>) : [];
+  const modelUsed = typeof data.modelUsed === 'string' && data.modelUsed.trim() ? data.modelUsed : undefined;
+  const sources =
+    format === 'pdf'
+      ? []
+      : Array.isArray(data.sources)
+        ? (data.sources as Array<{ title: string; uri: string }>)
+        : [];
 
   if (format === 'pptx') {
     const pres = data.presentation as PresentationSpec;
@@ -268,7 +307,8 @@ export async function generateDirectFile({
     summary:
       doc?.executiveSummary?.slice(0, 220) ||
       `${doc?.sections?.length || 0} structured sections`,
-    sources,
+    sources: format === 'pdf' ? [] : sources,
+    modelUsed,
     documentSpec: doc,
   };
 }

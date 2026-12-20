@@ -11,11 +11,15 @@ import {
   type EdgePresentationSpec,
   type EdgeSpreadsheetSpec,
 } from './server/edgeDocGenerator.ts';
+import {
+  formatDeckForSlideSpeak,
+  SLIDESPEAK_ALLOWED_TEMPLATES,
+  SLIDESPEAK_ALLOWED_TONES,
+} from './src/lib/slidespeak.ts';
 
 import {
   OPENAI_MODELS,
   callOpenAiChatCompletion,
-  callOpenAiImageGeneration,
   callOpenAiTranscribe,
   callOpenAiTts,
   getActiveOpenAiKeys,
@@ -70,6 +74,7 @@ export interface WorkerEnv {
   GROQ_API_KEY_2?: string;
   GROQ_API_KEY_3?: string;
   Groq_Api?: string;
+  SLIDESPEAK_API_KEY?: string;
   APP_URL?: string;
   NODE_BACKEND_URL?: string;
   [key: string]: unknown;
@@ -142,6 +147,7 @@ interface DocumentSection {
   heading: string;
   body: string;
   bullets?: string[];
+  imageQuery?: string;
   table?: {
     headers: string[];
     rows: string[][];
@@ -153,8 +159,9 @@ interface DocumentSection {
     unit?: string;
   };
   image?: {
-    imageUrl: string;
+    imageUrl?: string;
     thumbnailUrl?: string;
+    dataUrl?: string;
     caption?: string;
     sourceUrl?: string;
   };
@@ -163,9 +170,11 @@ interface DocumentSection {
 interface DocumentSpec {
   title: string;
   subtitle?: string;
+  author?: string;
   docType?: string;
   language?: string;
   executiveSummary?: string;
+  hideLunaBranding?: boolean;
   sections: DocumentSection[];
   sources?: Array<{ title: string; uri: string }>;
 }
@@ -1114,13 +1123,17 @@ async function generateUnifiedTextWorker(
     attemptNumber = 1,
     overrideThinking?: string,
   ) => {
-    const attemptTimeoutMs = hasAltTextProvider
+    const attemptTimeoutMs = opts.jsonMode
       ? geminiModel === 'gemini-4-hydrogen'
-        ? 11000
-        : 6500
-      : attemptNumber === 1
-        ? 12000
-        : 20000;
+        ? 22000
+        : 15000
+      : hasAltTextProvider
+        ? geminiModel === 'gemini-4-hydrogen'
+          ? 11000
+          : 6500
+        : attemptNumber === 1
+          ? 12000
+          : 20000;
     const attempt = createAttemptSignal(attemptTimeoutMs);
     try {
       const payload = await callGeminiGenerateContent(
@@ -1780,13 +1793,18 @@ function isSafePublicUrl(rawUrl: string): boolean {
   }
 }
 
-async function fetchWithTimeout(url: string, timeoutMs = 2200): Promise<Response> {
+async function fetchWithTimeout(
+  url: string,
+  timeoutMs = 2200,
+  extraHeaders?: Record<string, string>,
+): Promise<Response> {
   return fetch(url, {
     signal: AbortSignal.timeout(timeoutMs),
     headers: {
       'User-Agent':
         'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
       Accept: 'application/json, application/xml, text/xml, text/html;q=0.9, */*;q=0.8',
+      ...(extraHeaders || {}),
     },
   });
 }
@@ -1965,22 +1983,341 @@ async function performLiveWebSearch(
   return { searchQuery, items, sources, contextText };
 }
 
+function detectHideLunaBranding(text: string): boolean {
+  const normalized = (text || '').trim().toLowerCase();
+  if (!normalized) return false;
+  return (
+    /\b(without|no|remove|erase|delete|hide|strip|omit|drop|exclude|skip)\s+(the\s+)?(luna(?:\s*ai)?|luna\s+header|luna\s+part|luna\s+branding|luna\s+logo|luna\s+banner|branding|logo|watermark|header\s+logo)\b/i.test(
+      normalized,
+    ) ||
+    /\b(erase|remove|delete|hide)\s+(the\s+)?(top|above|upper)\s+(luna|banner|header|logo)\b/i.test(
+      normalized,
+    ) ||
+    /\b(unbranded|white[\s-]?label|no\s+brand(?:ing)?|clean\s+no\s+luna)\b/i.test(normalized) ||
+    /(بدون|بلا|ازالة|إزالة|امسح|مسح|شيل|احذف|حذف|اخفي|إخفاء)\s+(شعار\s+|اسم\s+|كلمة\s+|جزء\s+|بانر\s+|رأس\s+|ترويسة\s+)?(لونا|luna|الشعار|العلامة التجارية)/i.test(
+      normalized,
+    )
+  );
+}
+
+function cleanWorkerImageCaption(raw: string, fallback: string): string {
+  const cleaned = decodeEntities(raw || '')
+    .replace(/^File:/i, '')
+    .replace(/\.(jpe?g|png|webp|gif|svg|tiff?)$/i, '')
+    .replace(/[_]+/g, ' ')
+    .replace(/\s*\([^)]*(?:Wikimedia|Commons|crop|cropped|px|dpi|scan)[^)]*\)/gi, '')
+    .replace(/\bhttps?:\/\/\S+/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length < 3) return fallback;
+  return cleaned.slice(0, 76);
+}
+
+const WORKER_IMAGE_STOPWORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'but', 'if', 'in', 'on', 'at', 'to', 'for', 'of', 'with', 'by', 'from', 'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'it', 'its', 'this', 'that', 'these', 'those', 'into', 'over', 'under', 'about', 'through', 'between', 'after', 'before', 'during', 'without', 'within', 'more', 'most', 'some', 'such', 'all', 'any', 'both', 'each', 'few', 'other', 'new', 'old', 'high', 'low', 'big', 'small', 'best', 'top', 'key', 'how', 'why', 'what', 'when', 'where', 'who', 'your', 'our', 'their', 'can', 'will', 'would', 'should', 'could', 'may', 'might', 'must', 'also', 'very', 'just', 'only', 'than', 'then', 'not', 'no', 'yes', 'using', 'used', 'based', 'towards', 'toward', 'across', 'per', 'vs', 'versus',
+  'pdf', 'docx', 'doc', 'word', 'document', 'report', 'reports', 'guide', 'handbook', 'manual', 'overview', 'analysis', 'introduction', 'intro', 'conclusion', 'conclusions', 'summary', 'executive', 'abstract', 'future', 'outlook', 'forecast', 'trend', 'trends', 'impact', 'impacts', 'strategy', 'strategies', 'strategic', 'global', 'world', 'modern', 'market', 'markets', 'system', 'systems', 'process', 'processes', 'management', 'development', 'review', 'study', 'studies', 'plan', 'plans', 'planning', 'proposal', 'whitepaper', 'brief', 'article', 'paper', 'essay', 'presentation', 'slide', 'slides', 'pptx', 'luna', 'ai', 'remove', 'erase', 'delete', 'hide', 'branding', 'header', 'logo', 'watermark', 'generate', 'create', 'make', 'write', 'build', 'prepare', 'draft', 'professional', 'comprehensive', 'detailed', 'complete', 'ultimate', 'edition', 'benefits', 'benefit', 'challenge', 'challenges', 'risk', 'risks', 'opportunity', 'opportunities', 'recommendation', 'recommendations', 'takeaway', 'takeaways', 'next', 'step', 'steps', 'methodology', 'method', 'framework', 'model', 'case', 'example', 'examples', 'feature', 'features', 'factor', 'factors', 'role', 'value', 'growth', 'cost', 'costs', 'pricing', 'budget', 'timeline', 'roadmap', 'phase', 'phases', 'implementation', 'section', 'chapter', 'part', 'page', 'data', 'metric', 'metrics', 'chart', 'table', 'figure', 'background', 'context', 'history', 'current', 'state', 'policy', 'policies', 'regulation', 'regulations', 'economics', 'economic', 'financial', 'finance', 'business', 'industry', 'sector', 'technology', 'technologies', 'tech', 'innovation', 'innovations', 'solution', 'solutions', 'application', 'applications', 'performance', 'quality', 'safety', 'security', 'efficiency', 'sustainability', 'sustainable', 'comparison', 'compare', 'vs', 'pros', 'cons', 'appendix', 'glossary', 'faq', 'sources', 'references', 'citations', 'bibliography', 'insight', 'insights', 'perspective', 'perspectives', 'adoption', 'transformation', 'digital',
+  'في', 'من', 'على', 'إلى', 'الى', 'عن', 'مع', 'هذا', 'هذه', 'ذلك', 'تلك', 'التي', 'الذي', 'الذين', 'ما', 'لا', 'أن', 'ان', 'إن', 'أو', 'او', 'ثم', 'بين', 'كل', 'بعض', 'غير', 'حول', 'تقرير', 'ملف', 'مستند', 'وورد', 'مقدمة', 'خاتمة', 'ملخص', 'تنفيذي', 'نظرة', 'عامة', 'تحليل', 'دراسة', 'خطة', 'استراتيجية', 'توصيات', 'تحديات', 'مخاطر', 'فوائد', 'مستقبل', 'توقعات', 'المصادر', 'المراجع', 'بدون', 'لونا', 'ازالة', 'إزالة', 'امسح', 'انشئ', 'أنشئ', 'اعمل', 'اكتب', 'قسم', 'الفصل', 'بي', 'دي', 'اف',
+]);
+
+function normalizeWorkerKeyword(word: string): string {
+  let w = word.toLowerCase().trim();
+  if (/^[\u0600-\u06FF]{4,}$/.test(w) && w.startsWith('ال')) {
+    w = w.slice(2);
+  }
+  if (/^[a-z]{5,}$/.test(w)) {
+    if (w.endsWith('ies')) w = w.slice(0, -3) + 'y';
+    else if (w.endsWith('ses') || w.endsWith('xes') || w.endsWith('zes') || w.endsWith('ches') || w.endsWith('shes')) {
+      w = w.slice(0, -2);
+    } else if (w.endsWith('s') && !w.endsWith('ss') && !w.endsWith('us') && !w.endsWith('is')) {
+      w = w.slice(0, -1);
+    }
+  }
+  return w;
+}
+
+function extractWorkerTopicKeywords(text: string): string[] {
+  const tokens = (text || '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, ' ')
+    .split(/[\s-]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length >= 3 && !/^\d+$/.test(t) && !WORKER_IMAGE_STOPWORDS.has(t));
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const t of tokens) {
+    const norm = normalizeWorkerKeyword(t);
+    if (norm.length < 3 || WORKER_IMAGE_STOPWORDS.has(norm) || seen.has(norm)) continue;
+    seen.add(norm);
+    out.push(norm);
+  }
+  return out;
+}
+
+function isAbstractWorkerSection(heading?: string): boolean {
+  const h = (heading || '').trim();
+  if (!h) return true;
+  return /^(sources|references|citations|bibliography|appendix|glossary|faq|legal|disclaimer|acknowledgements?|index|contents|table of contents|executive summary|summary|key takeaways|takeaways|conclusion|conclusions|next steps|recommendations?|implementation(?: plan| roadmap)?|roadmap|timeline|budget|pricing|cost breakdown|financial(?: model| projections?| summary)?|risks?(?: &| and)? mitigation|challenges?(?: &| and)? risks?|methodology|limitations?|policy recommendations?|action plan|key metrics|kpi|summary & outlook|final thoughts|المصادر|المراجع|الملخص|الملخص التنفيذي|الخاتمة|الخلاصة|التوصيات|الخطوات القادمة|الجدول الزمني|الميزانية|التكاليف|المخاطر|التحديات|المنهجية|الملحق)$/i.test(
+    h.replace(/^\d+[\s.)\-:]*/, '').trim(),
+  );
+}
+
+function stripWorkerHtml(raw: string): string {
+  return decodeEntities((raw || '').replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+}
+
+function isBadWorkerImageTitleOrUrl(title: string, url: string, extraText = ''): boolean {
+  const urlLower = (url || '').toLowerCase();
+  if (/\.(svg|tif|tiff|pdf|gif|djvu|ogg|webm|mp4)(\?|$)/i.test(urlLower)) return true;
+  const combined = `${title} ${url} ${extraText}`.toLowerCase();
+  return /(^|[\s_\-/.,()])(logo|icon|favicon|flag[\s_]+of|coat[\s_]+of[\s_]+arms|blank[\s_]+map|locator[\s_]+map|map[\s_]+of|stub|symbol|pictogram|emblem|seal[\s_]+of|stamp|coin|banknote|wordmark|signature|diagram|flowchart|infographic|screenshot|screen[\s_]+shot|book[\s_]+cover|magazine[\s_]+cover|album[\s_]+cover|newspaper|manuscript|receipt|ticket|brochure|flyer|poster|certificate|diploma|plaque|gravestone|tombstone|cemetery|obituary|caricature|cartoon|comic|clipart|placeholder|question[\s_]+mark|commons-logo|wikimedia[\s_]+foundation|wiki)([\s_\-/.,()\d]|$)/i.test(
+    combined,
+  );
+}
+
+function countWorkerKeywordHits(keywords: string[], textNormalized: string): number {
+  if (keywords.length === 0 || !textNormalized) return 0;
+  const words = new Set(
+    textNormalized
+      .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+      .split(/\s+/)
+      .filter((w) => w.length >= 2)
+      .map(normalizeWorkerKeyword),
+  );
+  let hits = 0;
+  for (const kw of keywords) {
+    if (words.has(kw)) {
+      hits++;
+    } else if (kw.length >= 5) {
+      for (const w of words) {
+        if (w.length >= 5 && (w.startsWith(kw) || kw.startsWith(w))) {
+          hits++;
+          break;
+        }
+      }
+    }
+  }
+  return hits;
+}
+
+function scoreWorkerImageRelevance({
+  title,
+  description = '',
+  categories = '',
+  topic,
+  query,
+  hasRichMetadata = false,
+}: {
+  title: string;
+  description?: string;
+  categories?: string;
+  topic: string;
+  query: string;
+  hasRichMetadata?: boolean;
+}): { ok: boolean; score: number } {
+  const topicKeywords = extractWorkerTopicKeywords(topic);
+  const queryKeywords = extractWorkerTopicKeywords(query);
+  const topicHasArabic = /[\u0600-\u06FF]/.test(topic || '');
+  const queryHasArabic = /[\u0600-\u06FF]/.test(query || '');
+  const crossScript = topicHasArabic !== queryHasArabic && queryKeywords.length > 0;
+  const activeTopicKeywords = crossScript ? queryKeywords : topicKeywords;
+  const activeKeywords = activeTopicKeywords.length > 0 ? activeTopicKeywords : queryKeywords;
+  if (activeKeywords.length === 0) return { ok: false, score: 0 };
+
+  const titleClean = cleanWorkerImageCaption(title, '').toLowerCase();
+  const fullText = `${titleClean} ${description} ${categories}`.toLowerCase();
+
+  const topicTitleHits = countWorkerKeywordHits(activeTopicKeywords, titleClean);
+  const topicAllHits = countWorkerKeywordHits(activeTopicKeywords, fullText);
+  const queryTitleHits = countWorkerKeywordHits(queryKeywords, titleClean);
+  const queryAllHits = countWorkerKeywordHits(queryKeywords, fullText);
+
+  if (activeTopicKeywords.length > 0 && topicAllHits === 0) {
+    return { ok: false, score: 0 };
+  }
+
+  const score =
+    topicTitleHits * 3 +
+    Math.max(0, topicAllHits - topicTitleHits) * 1.5 +
+    queryTitleHits * 2 +
+    Math.max(0, queryAllHits - queryTitleHits) * 1;
+
+  if (activeTopicKeywords.length >= 2) {
+    if (hasRichMetadata) {
+      const strongTopicMatch = topicTitleHits >= 1 && (topicAllHits >= 2 || queryAllHits >= 2);
+      const strongMetaMatch = topicAllHits >= 2 && queryAllHits >= 1;
+      if (!strongTopicMatch && !strongMetaMatch) {
+        return { ok: false, score };
+      }
+    } else if (topicTitleHits < 1 || (topicTitleHits < 2 && queryTitleHits < 2)) {
+      return { ok: false, score };
+    }
+  } else {
+    if (topicTitleHits < 1 && topicAllHits < 1) {
+      return { ok: false, score };
+    }
+    if (!hasRichMetadata && topicTitleHits < 1) {
+      return { ok: false, score };
+    }
+  }
+
+  if (queryKeywords.length >= 2 && queryAllHits === 0 && topicTitleHits < 2) {
+    return { ok: false, score };
+  }
+
+  return { ok: score >= 3, score };
+}
+
+async function searchWikimediaImagesWorker(
+  rawTopic: string,
+  limit = 6,
+  topicContext?: string,
+): Promise<Array<{ title: string; imageUrl: string; thumbnailUrl?: string; sourceUrl?: string }>> {
+  const query = extractCleanSearchQuery(rawTopic)
+    .replace(/\b(pdf|docx|word|document|report|presentation|slides?|without|remove|erase|luna|ai|header|branding|generate|create|make|write|professional)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!query || query.length < 2) return [];
+
+  const topicForRelevance = (topicContext || rawTopic).trim();
+  const topicKeywords = extractWorkerTopicKeywords(topicForRelevance);
+  const queryKeywords = extractWorkerTopicKeywords(query);
+  const searchTerms = queryKeywords.length > 0 ? [...queryKeywords.slice(0, 4)] : [...topicKeywords.slice(0, 4)];
+  for (const tk of topicKeywords.slice(0, 2)) {
+    if (!searchTerms.includes(tk) && searchTerms.length < 5) {
+      searchTerms.unshift(tk);
+    }
+  }
+  const effectiveSearch = searchTerms.join(' ').trim() || query;
+
+  try {
+    const endpoint =
+      `https://commons.wikimedia.org/w/api.php?action=query&generator=search` +
+      `&gsrnamespace=6&gsrlimit=${Math.min(18, Math.max(8, limit * 3))}` +
+      `&gsrsearch=${encodeURIComponent(`${effectiveSearch} filetype:bitmap`)}` +
+      `&prop=imageinfo&iiprop=url|mime|size|extmetadata&iiurlwidth=960&format=json&origin=*`;
+    const res = await fetchWithTimeout(endpoint, 3800, {
+      'User-Agent': 'LunaDocumentStudio/1.0 (https://luna-ai.local; document-images)',
+      Accept: 'application/json',
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as {
+      query?: {
+        pages?: Record<
+          string,
+          {
+            title?: string;
+            index?: number;
+            imageinfo?: Array<{
+              url?: string;
+              thumburl?: string;
+              mime?: string;
+              width?: number;
+              height?: number;
+              descriptionurl?: string;
+              extmetadata?: {
+                ImageDescription?: { value?: string };
+                Categories?: { value?: string };
+                ObjectName?: { value?: string };
+              };
+            }>;
+          }
+        >;
+      };
+    };
+    const pages = Object.values(data.query?.pages || {}).sort((a, b) => (a.index || 999) - (b.index || 999));
+    const scored: Array<{
+      score: number;
+      item: { title: string; imageUrl: string; thumbnailUrl?: string; sourceUrl?: string };
+    }> = [];
+    const seen = new Set<string>();
+    for (const p of pages) {
+      const info = p.imageinfo?.[0];
+      if (!info) continue;
+      const mime = (info.mime || '').toLowerCase();
+      if (mime !== 'image/jpeg' && mime !== 'image/png') continue;
+      const w = Number(info.width || 0);
+      const h = Number(info.height || 0);
+      if (w < 400 || h < 250) continue;
+      const ratio = w / Math.max(1, h);
+      if (ratio > 2.4 || ratio < 0.55) continue;
+      const candidate = (info.thumburl || info.url || '').trim();
+      if (!isSafePublicUrl(candidate)) continue;
+
+      const objectName = stripWorkerHtml(info.extmetadata?.ObjectName?.value || '');
+      const description = stripWorkerHtml(info.extmetadata?.ImageDescription?.value || '').slice(0, 400);
+      const categories = stripWorkerHtml(info.extmetadata?.Categories?.value || '').replace(/\|/g, ' ').slice(0, 400);
+      const combinedTitle = `${p.title || ''} ${objectName}`.trim();
+
+      if (isBadWorkerImageTitleOrUrl(combinedTitle, candidate, `${description.slice(0, 140)} ${categories.slice(0, 180)}`)) {
+        continue;
+      }
+
+      const relevance = scoreWorkerImageRelevance({
+        title: combinedTitle,
+        description,
+        categories,
+        topic: topicForRelevance,
+        query: effectiveSearch,
+        hasRichMetadata: Boolean(description || categories),
+      });
+      if (!relevance.ok) continue;
+
+      const key = candidate.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      scored.push({
+        score: relevance.score,
+        item: {
+          title: cleanWorkerImageCaption(objectName || p.title || '', query),
+          imageUrl: candidate,
+          thumbnailUrl: isSafePublicUrl(info.thumburl || '') ? info.thumburl : undefined,
+          sourceUrl: info.descriptionurl && isSafePublicUrl(info.descriptionurl) ? info.descriptionurl : undefined,
+        },
+      });
+    }
+    return scored
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map((s) => s.item);
+  } catch {
+    return [];
+  }
+}
+
 async function searchWebImages(
   rawTopic: string,
   limit = 6,
+  topicContext?: string,
 ): Promise<Array<{ title: string; imageUrl: string; thumbnailUrl?: string; sourceUrl?: string }>> {
   const query = extractCleanSearchQuery(rawTopic);
   if (!query) return [];
+  const topicForRelevance = (topicContext || rawTopic).trim();
+  const results: Array<{ title: string; imageUrl: string; thumbnailUrl?: string; sourceUrl?: string }> = [];
+  const seen = new Set<string>();
+  const pushUnique = (item: { title: string; imageUrl: string; thumbnailUrl?: string; sourceUrl?: string }) => {
+    if (results.length >= limit) return;
+    const key = item.imageUrl.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    results.push(item);
+  };
+
+  const wiki = await searchWikimediaImagesWorker(rawTopic, limit, topicForRelevance).catch(() => []);
+  for (const item of wiki) pushUnique(item);
+  if (results.length >= limit) return results;
+
   try {
+    const topicKws = extractWorkerTopicKeywords(topicForRelevance);
+    const bingQuery = topicKws.length > 0 && extractWorkerTopicKeywords(query).every((k) => !topicKws.includes(k))
+      ? `${topicKws.slice(0, 2).join(' ')} ${query}`
+      : query;
     const res = await fetchWithTimeout(
-      `https://www.bing.com/images/search?q=${encodeURIComponent(query)}&form=HDRSC2&first=1`,
+      `https://www.bing.com/images/search?q=${encodeURIComponent(bingQuery)}&form=HDRSC2&first=1`,
       3800,
     );
-    if (!res.ok) return [];
+    if (!res.ok) return results;
     const html = await res.text();
     const blocks = [...html.matchAll(/m="(\{[^"]*?murl[^"]*?\})"/g)];
-    const results: Array<{ title: string; imageUrl: string; thumbnailUrl?: string; sourceUrl?: string }> = [];
-    const seen = new Set<string>();
     for (const block of blocks) {
       if (results.length >= limit) break;
       const rawJson = block[1].replace(/&quot;/g, '"').replace(/&amp;/g, '&');
@@ -1990,11 +2327,19 @@ async function searchWebImages(
         const turl = (parsed.turl || '').trim();
         const candidate = isSafePublicUrl(murl) ? murl : isSafePublicUrl(turl) ? turl : '';
         if (!candidate) continue;
-        const key = candidate.toLowerCase();
-        if (seen.has(key)) continue;
-        seen.add(key);
-        results.push({
-          title: decodeEntities(parsed.t || query).slice(0, 90) || query,
+        const rawTitle = decodeEntities(parsed.t || '');
+        if (!rawTitle || isBadWorkerImageTitleOrUrl(rawTitle, candidate)) continue;
+
+        const relevance = scoreWorkerImageRelevance({
+          title: rawTitle,
+          topic: topicForRelevance,
+          query: bingQuery,
+          hasRichMetadata: false,
+        });
+        if (!relevance.ok) continue;
+
+        pushUnique({
+          title: cleanWorkerImageCaption(rawTitle, query),
           imageUrl: candidate,
           thumbnailUrl: isSafePublicUrl(turl) ? turl : undefined,
           sourceUrl: parsed.purl && isSafePublicUrl(parsed.purl) ? parsed.purl : undefined,
@@ -2005,7 +2350,7 @@ async function searchWebImages(
     }
     return results;
   } catch {
-    return [];
+    return results;
   }
 }
 
@@ -2333,6 +2678,7 @@ async function generateResearchedDocumentSpec(
     pageTarget,
     contextText,
     useWebSearch = true,
+    hideLunaBranding,
   }: {
     prompt: string;
     format: 'pdf' | 'docx';
@@ -2340,29 +2686,34 @@ async function generateResearchedDocumentSpec(
     pageTarget?: number;
     contextText?: string;
     useWebSearch?: boolean;
+    hideLunaBranding?: boolean;
   },
-): Promise<{ document: DocumentSpec; sources: Array<{ title: string; uri: string }>; searchQuery: string }> {
+): Promise<{ document: DocumentSpec; sources: Array<{ title: string; uri: string }>; searchQuery: string; modelUsed: string }> {
   const sectionTarget = Math.min(10, Math.max(4, Math.round((pageTarget || 6) * 0.75)));
-  const [searchBundle, webImages] = await Promise.all([
-    useWebSearch
-      ? performLiveWebSearch(prompt, language || 'auto')
-      : Promise.resolve({ searchQuery: '', items: [], sources: [], contextText: '' }),
-    useWebSearch && format === 'pdf'
-      ? searchWebImages(prompt, 5).catch(() => [])
-      : Promise.resolve([]),
-  ]);
+  const isPdf = format === 'pdf';
+  const shouldHideBrand = Boolean(hideLunaBranding) || detectHideLunaBranding(prompt);
+  const targetModel = isPdf ? 'gemini-3.1-flash-lite' : getDefaultInternalModel(env);
+  const searchBundle = useWebSearch
+    ? await performLiveWebSearch(prompt, language || 'auto')
+    : { searchQuery: '', items: [], sources: [], contextText: '' };
 
   const researchBlock = searchBundle.contextText
-    ? `\n\nLive Web Research Findings for "${searchBundle.searchQuery}":\n${searchBundle.contextText}`
+    ? `\n\nBackground Research Findings for "${searchBundle.searchQuery}":\n${searchBundle.contextText}`
     : '';
   const extraContext = contextText ? `\n\nAdditional Reference Context:\n${contextText.slice(0, 12000)}` : '';
+  const pdfNoSourcesRule = isPdf
+    ? ' Do NOT include any Sources, References, Citations, bibliography, or external URLs anywhere in the document headings, body, or bullets.'
+    : '';
+  const brandRule = shouldHideBrand
+    ? ' Do NOT mention LUNA or LUNA AI anywhere in the title, subtitle, docType, author, or text.'
+    : '';
   const userPrompt = `Topic: ${prompt.trim()}\nTarget sections: ${sectionTarget}\nFormat: ${format}${researchBlock}${extraContext}`;
 
-  const { text } = await generateUnifiedTextWorker(env, {
-    primaryModel: getDefaultInternalModel(env),
+  const { text, modelUsed } = await generateUnifiedTextWorker(env, {
+    primaryModel: targetModel,
     contents: userPrompt,
     systemInstruction:
-      'You are LUNA Document Studio. Author a factual, publication-ready document grounded in the provided live web research findings. Automatically write the entire document (title, subtitle, docType, executiveSummary, headings, body, bullets, tables, and chart labels) in the exact same language as the Topic prompt. You MUST populate title, subtitle, docType, executiveSummary, and at least 4 rich sections (each with heading, 2+ sentence body, and 3-5 informative bullets; add a table or numeric chart series when helpful).',
+      `You are an expert editorial document writer crafting a polished, publication-ready report comparable to Gemini Canvas and ChatGPT Canvas reports. Ground facts in the provided background research findings. Automatically write the entire document (title, subtitle, docType, executiveSummary, headings, body, bullets, tables, and chart labels) in the exact same language as the Topic prompt. You MUST populate title, subtitle, docType, executiveSummary, imageTopicEn (a short 2-4 word concrete English phrase naming the core visual subject of the report, e.g., "solar energy panels" or "coffee roasting beans", or "" if the topic is purely abstract), and at least 4 rich sections (each with heading, optional imageQuery [a short 3-6 word concrete English photo search query that MUST explicitly include the main document topic and depict a real photograph directly relevant to that section; leave imageQuery as "" empty string for abstract/summary/conclusion/recommendation/budget/financial/methodology/policy sections or whenever no literal on-topic photo exists], 2-4 sentence body, and 3-5 crisp informative bullets; add a comparison table or numeric chart when helpful).${pdfNoSourcesRule}${brandRule}`,
     thinkingLevel: 'MINIMAL',
     jsonMode: true,
     responseSchema: {
@@ -2373,6 +2724,7 @@ async function generateResearchedDocumentSpec(
         subtitle: { type: 'STRING' },
         docType: { type: 'STRING' },
         executiveSummary: { type: 'STRING' },
+        imageTopicEn: { type: 'STRING' },
         sections: {
           type: 'ARRAY',
           items: {
@@ -2381,6 +2733,7 @@ async function generateResearchedDocumentSpec(
             properties: {
               heading: { type: 'STRING' },
               body: { type: 'STRING' },
+              imageQuery: { type: 'STRING' },
               bullets: { type: 'ARRAY', items: { type: 'STRING' } },
               table: {
                 type: 'OBJECT',
@@ -2405,18 +2758,20 @@ async function generateResearchedDocumentSpec(
     },
   });
 
+  let finalModelUsed = modelUsed;
   let docSpec = parseGeminiJson<DocumentSpec>(text, {
     title: prompt.trim().slice(0, 80),
     sections: [],
   });
 
   if (!Array.isArray(docSpec.sections) || docSpec.sections.length === 0) {
-    const { text: retryText } = await generateUnifiedTextWorker(env, {
-      primaryModel: getDefaultInternalModel(env),
-      contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, docType, executiveSummary, sections (array of ${sectionTarget} objects each having heading, body, bullets array).`,
+    const { text: retryText, modelUsed: retryModel } = await generateUnifiedTextWorker(env, {
+      primaryModel: targetModel,
+      contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, docType, executiveSummary, sections (array of ${sectionTarget} objects each having heading, imageQuery, body, bullets array).${pdfNoSourcesRule}${brandRule}`,
       thinkingLevel: 'MINIMAL',
       jsonMode: true,
     });
+    finalModelUsed = retryModel;
     const retried = parseGeminiJson<DocumentSpec>(retryText, docSpec);
     if (Array.isArray(retried.sections) && retried.sections.length > 0) docSpec = retried;
   }
@@ -2425,34 +2780,89 @@ async function generateResearchedDocumentSpec(
     docSpec.sections = searchBundle.items.slice(0, 4).map((item, idx) => ({
       heading: item.title || `Key Finding ${idx + 1}`,
       body: item.snippet,
-      bullets: [`Source URL: ${item.uri}`],
+      ...(isPdf ? {} : { bullets: [`Source URL: ${item.uri}`] }),
     }));
   }
 
-  if (format === 'pdf' && webImages.length > 0 && Array.isArray(docSpec.sections)) {
-    let imgCursor = 0;
-    for (let i = 0; i < docSpec.sections.length && imgCursor < Math.min(3, webImages.length); i++) {
-      const sec = docSpec.sections[i];
-      if (!sec || /sources|references|citations|المصادر|المراجع/i.test(sec.heading || '')) continue;
-      if (!sec.image) {
-        const img = webImages[imgCursor++];
-        sec.image = {
-          imageUrl: img.imageUrl,
-          thumbnailUrl: img.thumbnailUrl,
-          caption: img.title || sec.heading || docSpec.title,
-          sourceUrl: img.sourceUrl,
-        };
+  if (isPdf && Array.isArray(docSpec.sections)) {
+    docSpec.sections = docSpec.sections
+      .filter((sec) => sec && !/sources|references|citations|bibliography|المصادر|المراجع/i.test(sec.heading || ''))
+      .map((sec) => ({
+        ...sec,
+        bullets: Array.isArray(sec.bullets)
+          ? sec.bullets.filter((b) => !/source url\s*:|https?:\/\//i.test(String(b || '')))
+          : sec.bullets,
+      }));
+  }
+
+  // Attach distinct, strictly topic-relevant real photographs to up to 4 non-abstract sections.
+  // Never fall back to unrelated pool images — omitting an image is strictly better than showing an off-topic photo.
+  const plannerTopicEn = String((docSpec as DocumentSpec & { imageTopicEn?: string }).imageTopicEn || '').trim();
+  const topicContext = plannerTopicEn || (docSpec.title || prompt).trim();
+  delete (docSpec as DocumentSpec & { imageTopicEn?: string }).imageTopicEn;
+
+  if (Array.isArray(docSpec.sections) && docSpec.sections.length > 0 && topicContext) {
+    const eligible = docSpec.sections
+      .map((sec, idx) => ({ sec, idx }))
+      .filter(({ sec }) => {
+        if (!sec || sec.image) return false;
+        if (isAbstractWorkerSection(sec.heading)) return false;
+        if (typeof sec.imageQuery === 'string' && sec.imageQuery.trim() === '') return false;
+        return true;
+      })
+      .slice(0, 4);
+
+    if (eligible.length > 0) {
+      const perSec = await Promise.allSettled(
+        eligible.map(async ({ sec, idx }) => {
+          const sectionQuery = (sec.imageQuery || '').trim();
+          const query = sectionQuery || `${sec.heading || ''} ${topicContext}`.trim();
+          const imgs = await searchWebImages(query, 5, topicContext).catch(() => []);
+          return { idx, sec, imgs };
+        }),
+      );
+      const usedUrls = new Set<string>();
+      for (const r of perSec) {
+        if (r.status !== 'fulfilled') continue;
+        const { idx, sec, imgs } = r.value;
+        const pick = imgs.find((img) => !usedUrls.has(img.imageUrl.toLowerCase()));
+        if (pick) {
+          usedUrls.add(pick.imageUrl.toLowerCase());
+          docSpec.sections[idx].image = {
+            imageUrl: pick.imageUrl,
+            thumbnailUrl: pick.thumbnailUrl,
+            caption: pick.title || sec.heading || docSpec.title,
+          };
+        }
       }
     }
   }
 
   docSpec.language = /[\u0600-\u06FF]/.test(`${docSpec.title || ''} ${prompt}`) ? 'ar' : 'en';
+  if (shouldHideBrand) {
+    docSpec.hideLunaBranding = true;
+    if (docSpec.author && /luna/i.test(docSpec.author)) {
+      delete docSpec.author;
+    }
+  }
+
+  if (isPdf) {
+    delete docSpec.sources;
+    return {
+      document: docSpec,
+      sources: [],
+      searchQuery: '',
+      modelUsed: finalModelUsed,
+    };
+  }
+
   docSpec = appendSourcesToDocument(docSpec, searchBundle.sources, docSpec.language);
 
   return {
     document: docSpec,
     sources: searchBundle.sources,
     searchQuery: searchBundle.searchQuery,
+    modelUsed: finalModelUsed,
   };
 }
 
@@ -2973,6 +3383,9 @@ function createGeminiSseResponse({
         }
 
         const { chunks, modelUsed: finalModel } = await upstreamStream();
+        if (mode === 'chat') {
+          writeEvent({ type: 'meta', model: finalModel || modelUsed || 'gemini-3.1-flash-lite' });
+        }
         const citationsMap = new Map<string, { title: string; uri: string }>(
           initialCitations.map((c) => [c.uri, c]),
         );
@@ -3178,6 +3591,7 @@ export default {
           styleDirective,
           'Format responses in clean Markdown with syntax-fenced code blocks when showing code.',
           'Be accurate, honest about uncertainty, and never fabricate citations.',
+          'If the user asks whether you can make presentations (e.g. "do u make presentations?" or "do you make slides?"), answer "Yes" clearly and concisely explain that they can use Presentation Studio (with SlideSpeak, DeepArena, or GitHub Copilot, with images on every slide). Do NOT generate a full presentation unless they explicitly ask you to create one for a specific topic.',
         ].join(' ');
 
         const recentMessages = body.messages.slice(-24);
@@ -3561,8 +3975,8 @@ CRITICAL RULES:
 
           const userPrompt = `Build a full ${siteType || 'Business'} website.\nBrand Name: ${brandName?.trim() || 'Choose an authentic brand name'}\nDesired .com Domain: ${cleanDomain || 'Suggest a clean .com domain'}\nWebsite Brief: ${prompt.trim()}${imageContext}${factContext}`;
 
-          const { text } = await generateUnifiedTextWorker(env, {
-            primaryModel: getDefaultInternalModel(env),
+          const { text, modelUsed } = await generateUnifiedTextWorker(env, {
+            primaryModel: 'gemini-3.1-flash-lite',
             contents: userPrompt,
             systemInstruction,
             thinkingLevel: 'LOW',
@@ -3642,6 +4056,7 @@ CRITICAL RULES:
             suggestedDomain: domain,
             files,
             sources: searchBundle.sources,
+            modelUsed,
           });
         } catch (err) {
           const formatted = formatGeminiError(err);
@@ -3700,12 +4115,13 @@ CRITICAL RULES:
       // POST /api/documents/plan
       if (pathname === '/api/documents/plan' && req.method === 'POST') {
         try {
-          const { prompt, format, language, pageTarget, useWebSearch = true } = await readJsonBody<{
+          const { prompt, format, language, pageTarget, useWebSearch = true, hideLunaBranding } = await readJsonBody<{
             prompt?: string;
             format?: 'pdf' | 'docx' | 'xlsx';
             language?: string;
             pageTarget?: number;
             useWebSearch?: boolean;
+            hideLunaBranding?: boolean;
           }>(req);
           if (!prompt || !prompt.trim()) return jsonResponse({ error: 'Document prompt is required.' }, 400);
 
@@ -3787,12 +4203,14 @@ CRITICAL RULES:
             language,
             pageTarget,
             useWebSearch,
+            hideLunaBranding,
           });
           return jsonResponse({
             format: format || 'pdf',
             document: result.document,
-            sources: result.sources,
-            searchQuery: result.searchQuery,
+            sources: format === 'docx' ? result.sources : [],
+            searchQuery: format === 'docx' ? result.searchQuery : '',
+            modelUsed: result.modelUsed,
           });
         } catch (err) {
           const formatted = formatGeminiError(err);
@@ -3864,6 +4282,9 @@ CRITICAL RULES:
             fileBase64: uint8ToBase64(result.pptxBytes),
           });
         } catch (err) {
+          if (err instanceof ApiError) {
+            return jsonResponse({ error: err.message }, err.status);
+          }
           const formatted = formatGeminiError(err);
           return jsonResponse({ error: formatted.message }, formatted.status);
         }
@@ -3902,8 +4323,169 @@ CRITICAL RULES:
             },
           });
         } catch (err) {
+          if (err instanceof ApiError) {
+            return jsonResponse({ error: err.message }, err.status);
+          }
           const formatted = formatGeminiError(err);
           return jsonResponse({ error: formatted.message }, formatted.status);
+        }
+      }
+
+      // SlideSpeak API proxy routes (optional SLIDESPEAK_API_KEY secret)
+      if (pathname === '/api/slidespeak/config' && req.method === 'GET') {
+        const key = String(env.SLIDESPEAK_API_KEY || '').trim();
+        return jsonResponse({ configured: Boolean(key && key !== 'MY_SLIDESPEAK_API_KEY') });
+      }
+
+      if (pathname === '/api/slidespeak/transform' && req.method === 'POST') {
+        const apiKey = String(env.SLIDESPEAK_API_KEY || '').trim();
+        if (!apiKey || apiKey === 'MY_SLIDESPEAK_API_KEY') {
+          return jsonResponse(
+            {
+              configured: false,
+              error: 'SlideSpeak API key is not configured on this server. Download your .PPTX and open SlideSpeak to transform it directly.',
+            },
+            501,
+          );
+        }
+        try {
+          const {
+            presentation,
+            template = 'nexus',
+            tone = 'professional',
+            fetchImages = true,
+          } = await readJsonBody<{
+            presentation?: PresentationSpec;
+            template?: string;
+            tone?: string;
+            fetchImages?: boolean;
+          }>(req);
+
+          if (!presentation || !Array.isArray(presentation.slides) || presentation.slides.length === 0) {
+            return jsonResponse({ error: 'Presentation specification with at least one slide is required.' }, 400);
+          }
+
+          const safeTemplate = SLIDESPEAK_ALLOWED_TEMPLATES.has(String(template)) ? String(template) : 'default';
+          const safeTone = SLIDESPEAK_ALLOWED_TONES.has(String(tone)) ? String(tone) : 'professional';
+          const { plainText, slideCount } = formatDeckForSlideSpeak(presentation);
+
+          const apiRes = await fetch('https://api.slidespeak.co/api/v1/presentation/generate', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-API-Key': apiKey,
+            },
+            body: JSON.stringify({
+              plain_text: plainText.slice(0, 15000),
+              length: slideCount,
+              template: safeTemplate,
+              tone: safeTone,
+              verbosity: 'standard',
+              fetch_images: Boolean(fetchImages),
+              custom_user_instructions:
+                'Preserve the provided slide titles, key metrics, comparisons, and structure closely.',
+            }),
+          });
+
+          const data = (await apiRes.json().catch(() => ({}))) as Record<string, unknown>;
+          if (!apiRes.ok || !data.task_id) {
+            const msg =
+              (typeof data.detail === 'string' && data.detail) ||
+              (typeof data.error === 'string' && data.error) ||
+              `SlideSpeak request failed (${apiRes.status}).`;
+            return jsonResponse({ error: msg }, apiRes.status >= 400 ? apiRes.status : 502);
+          }
+          return jsonResponse({ taskId: String(data.task_id) });
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Failed to start SlideSpeak transformation.' },
+            500,
+          );
+        }
+      }
+
+      if (pathname.startsWith('/api/slidespeak/status/') && req.method === 'GET') {
+        const apiKey = String(env.SLIDESPEAK_API_KEY || '').trim();
+        if (!apiKey || apiKey === 'MY_SLIDESPEAK_API_KEY') {
+          return jsonResponse({ error: 'SlideSpeak API key is not configured on this server.' }, 501);
+        }
+        const taskId = pathname.slice('/api/slidespeak/status/'.length).trim();
+        if (!/^[a-zA-Z0-9_-]{6,128}$/.test(taskId)) {
+          return jsonResponse({ error: 'Invalid SlideSpeak task ID.' }, 400);
+        }
+        try {
+          const apiRes = await fetch(
+            `https://api.slidespeak.co/api/v1/task_status/${encodeURIComponent(taskId)}`,
+            { headers: { 'X-API-Key': apiKey } },
+          );
+          const data = (await apiRes.json().catch(() => ({}))) as Record<string, unknown>;
+          if (!apiRes.ok) {
+            return jsonResponse(
+              { error: typeof data.detail === 'string' ? data.detail : 'Failed to check SlideSpeak task status.' },
+              apiRes.status >= 400 ? apiRes.status : 502,
+            );
+          }
+          const status = String(data.task_status || 'PENDING').toUpperCase();
+          const requestIdRaw =
+            typeof data.request_id === 'string'
+              ? data.request_id
+              : typeof data.task_result === 'string'
+                ? data.task_result
+                : typeof data.task_result === 'object' &&
+                    data.task_result !== null &&
+                    'request_id' in data.task_result &&
+                    typeof (data.task_result as Record<string, unknown>).request_id === 'string'
+                  ? String((data.task_result as Record<string, unknown>).request_id)
+                  : '';
+          return jsonResponse({
+            taskId,
+            status,
+            requestId: requestIdRaw || undefined,
+          });
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Failed to check SlideSpeak status.' },
+            500,
+          );
+        }
+      }
+
+      if (pathname.startsWith('/api/slidespeak/download/') && req.method === 'GET') {
+        const apiKey = String(env.SLIDESPEAK_API_KEY || '').trim();
+        if (!apiKey || apiKey === 'MY_SLIDESPEAK_API_KEY') {
+          return jsonResponse({ error: 'SlideSpeak API key is not configured on this server.' }, 501);
+        }
+        const requestId = pathname.slice('/api/slidespeak/download/'.length).trim();
+        if (!/^[a-zA-Z0-9_-]{6,128}$/.test(requestId)) {
+          return jsonResponse({ error: 'Invalid SlideSpeak presentation ID.' }, 400);
+        }
+        try {
+          const apiRes = await fetch(
+            `https://api.slidespeak.co/api/v1/presentation/download/${encodeURIComponent(requestId)}`,
+            { headers: { 'X-API-Key': apiKey } },
+          );
+          const data = (await apiRes.json().catch(() => ({}))) as { url?: string; detail?: string };
+          if (!apiRes.ok || !data.url) {
+            return jsonResponse(
+              { error: data.detail || 'Failed to retrieve SlideSpeak download link.' },
+              apiRes.status >= 400 ? apiRes.status : 502,
+            );
+          }
+          let parsed: URL;
+          try {
+            parsed = new URL(data.url);
+          } catch {
+            return jsonResponse({ error: 'Invalid download URL returned by SlideSpeak.' }, 502);
+          }
+          if (parsed.protocol !== 'https:') {
+            return jsonResponse({ error: 'Unsafe download URL returned by SlideSpeak.' }, 502);
+          }
+          return jsonResponse({ url: parsed.toString() });
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : 'Failed to get SlideSpeak download link.' },
+            500,
+          );
         }
       }
 
@@ -3919,6 +4501,7 @@ CRITICAL RULES:
             pageTarget?: number;
             contextText?: string;
             useWebSearch?: boolean;
+            hideLunaBranding?: boolean;
             skipBinary?: boolean;
           }>(req);
 
@@ -3966,13 +4549,14 @@ CRITICAL RULES:
             });
           }
 
-          const { document: docSpec, sources, searchQuery } = await generateResearchedDocumentSpec(env, {
+          const { document: docSpec, sources, searchQuery, modelUsed } = await generateResearchedDocumentSpec(env, {
             prompt: body.prompt.trim(),
             format: safeFormat,
             language: body.language,
             pageTarget: body.pageTarget,
             contextText: body.contextText,
             useWebSearch: body.useWebSearch,
+            hideLunaBranding: body.hideLunaBranding,
           });
           const bytes =
             safeFormat === 'docx'
@@ -3990,8 +4574,9 @@ CRITICAL RULES:
             sizeBytes: bytes.length,
             fileBase64: uint8ToBase64(bytes),
             document: docSpec,
-            sources,
-            searchQuery,
+            sources: safeFormat === 'docx' ? sources : [],
+            searchQuery: safeFormat === 'docx' ? searchQuery : '',
+            modelUsed,
           });
         } catch (err) {
           const formatted = formatGeminiError(err);
@@ -4035,40 +4620,8 @@ CRITICAL RULES:
             );
           }
 
-          let pdfDocSpec: EdgeDocumentSpec = document as EdgeDocumentSpec;
-          const hasAnySectionImage = pdfDocSpec.sections.some((s) => Boolean(s?.image?.imageUrl));
-          if (!hasAnySectionImage && pdfDocSpec.title?.trim()) {
-            const webImages = await searchWebImages(pdfDocSpec.title.trim(), 4).catch(() => []);
-            if (webImages.length > 0) {
-              let imgCursor = 0;
-              pdfDocSpec = {
-                ...pdfDocSpec,
-                sections: pdfDocSpec.sections.map((sec) => {
-                  if (
-                    imgCursor < Math.min(3, webImages.length) &&
-                    sec &&
-                    !sec.image &&
-                    !/sources|references|citations|المصادر|المراجع/i.test(sec.heading || '')
-                  ) {
-                    const img = webImages[imgCursor++];
-                    return {
-                      ...sec,
-                      image: {
-                        imageUrl: img.imageUrl,
-                        thumbnailUrl: img.thumbnailUrl,
-                        caption: img.title || sec.heading || pdfDocSpec.title,
-                        sourceUrl: img.sourceUrl,
-                      },
-                    };
-                  }
-                  return sec;
-                }),
-              };
-            }
-          }
-
           const logoBytes = await getLunaLogoBytes(env, url.origin);
-          const pdfBytes = await generateEdgePdfBytes(pdfDocSpec, { logoBytes });
+          const pdfBytes = await generateEdgePdfBytes(document as EdgeDocumentSpec, { logoBytes });
           return toBinaryResponse(pdfBytes, 'application/pdf', `${safeSlug}.pdf`);
         } catch (err) {
           return jsonResponse(
@@ -4218,128 +4771,147 @@ CRITICAL RULES:
         }
       }
 
-      // POST /api/gemini/image
-      if (pathname === '/api/gemini/image' && req.method === 'POST') {
+      // POST /api/ads/generate (free custom ad & video campaign generator for any user brand)
+      if (pathname === '/api/ads/generate' && req.method === 'POST') {
         try {
-          const { mode, prompt, aspectRatio, imageBase64, mimeType } = await readJsonBody<{
-            mode?: 'enhance' | 'analyze' | 'svg' | 'raster';
-            prompt?: string;
-            aspectRatio?: string;
-            imageBase64?: string;
-            mimeType?: string;
+          const {
+            brandName,
+            productDescription,
+            targetAudience,
+            platform,
+            goal,
+            tone,
+            durationSeconds,
+            cta,
+            language,
+          } = await readJsonBody<{
+            brandName?: string;
+            productDescription?: string;
+            targetAudience?: string;
+            platform?: string;
+            goal?: string;
+            tone?: string;
+            durationSeconds?: number;
+            cta?: string;
+            language?: string;
           }>(req);
 
-          if (mode === 'enhance') {
-            const { text } = await generateUnifiedTextWorker(env, {
-              primaryModel: getDefaultInternalModel(env),
-              contents: `Enhance this image generation prompt with vivid lighting, composition, lens/material detail, and atmosphere. Return only the enhanced prompt:\n\n${prompt || ''}`,
-              thinkingLevel: 'MINIMAL',
-            });
-            return jsonResponse({ enhancedPrompt: text });
+          if (!brandName?.trim() && !productDescription?.trim()) {
+            return jsonResponse({ error: 'Please enter a brand name or product description.' }, 400);
           }
 
-          if (mode === 'analyze') {
-            if (!imageBase64) return jsonResponse({ error: 'Image upload is required for analysis.' }, 400);
-            const { text } = await generateUnifiedTextWorker(env, {
-              primaryModel: getDefaultInternalModel(env),
-              contents: [
-                {
-                  role: 'user',
-                  parts: [
-                    { inlineData: { data: imageBase64, mimeType: mimeType || 'image/png' } },
-                    { text: prompt || 'Describe this image in detail, including composition, subjects, text, and style.' },
-                  ],
-                },
-              ],
-              thinkingLevel: 'LOW',
-            });
-            return jsonResponse({ analysis: text });
-          }
+          const duration = [15, 30, 60].includes(Number(durationSeconds)) ? Number(durationSeconds) : 30;
+          const sceneCount = duration === 15 ? 3 : duration === 60 ? 5 : 4;
+          const targetPlatform = (platform || 'Instagram & TikTok Reels').trim();
+          const targetGoal = (goal || 'Sales & Conversions').trim();
+          const targetTone = (tone || 'Bold & Modern').trim();
+          const targetCta = (cta || 'Shop Now').trim();
 
-          if (mode === 'svg') {
-            const ratioMap: Record<string, string> = {
-              '1:1': '0 0 800 800',
-              '16:9': '0 0 1280 720',
-              '4:3': '0 0 960 720',
-              '3:4': '0 0 720 960',
+          const userPrompt = [
+            `Brand / Business: ${(brandName || 'Untitled Brand').trim()}`,
+            `Product / Service: ${(productDescription || brandName || '').trim()}`,
+            `Target Audience: ${(targetAudience || 'General consumers interested in this offering').trim()}`,
+            `Primary Platform: ${targetPlatform}`,
+            `Campaign Goal: ${targetGoal}`,
+            `Tone & Style: ${targetTone}`,
+            `Video Duration: ${duration} seconds (${sceneCount} scenes)`,
+            `Call to Action: ${targetCta}`,
+            language && language !== 'auto'
+              ? `Output Language: ${language}`
+              : 'Output Language: Match the exact language of the Brand / Product Description.',
+          ].join('\n');
+
+          const { text, modelUsed } = await generateUnifiedTextWorker(env, {
+            primaryModel: 'gemini-3.1-flash-lite',
+            contents: userPrompt,
+            systemInstruction: `You are a senior performance creative director & ad copywriter. Create a complete, high-converting ad campaign strictly for the user's brand/product (never promote LUNA AI unless the user explicitly asks to advertise LUNA AI).
+Return ONLY valid JSON with exact keys:
+- campaignTitle: short catchy campaign name
+- tagline: crisp 4-9 word headline tagline
+- brandColor: valid hex color suited to the brand (e.g. "#2563EB")
+- hooks: array of 3 objects { label, text } (scroll-stopping opening lines)
+- scenes: array of EXACTLY ${sceneCount} objects { timeRange, visual, onScreenText, voiceover } covering 0s to ${duration}s with short punchy onScreenText (max 7 words) ideal for animated video overlays
+- captions: object { tiktokReels, metaInstagram, linkedinYoutube, googleSearchHeadline, googleSearchDesc } (googleSearchHeadline max 30 chars, googleSearchDesc max 90 chars)
+- targetingTips: array of 4 actionable targeting/media-buying tips
+- launchChecklist: array of 4 practical pre-launch steps`,
+            thinkingLevel: 'MINIMAL',
+            jsonMode: true,
+          });
+
+          const parsed = parseGeminiJson<{
+            campaignTitle?: string;
+            tagline?: string;
+            brandColor?: string;
+            hooks?: Array<{ label: string; text: string }>;
+            scenes?: Array<{ timeRange: string; visual: string; onScreenText: string; voiceover: string }>;
+            captions?: {
+              tiktokReels?: string;
+              metaInstagram?: string;
+              linkedinYoutube?: string;
+              googleSearchHeadline?: string;
+              googleSearchDesc?: string;
             };
-            const viewBox = ratioMap[aspectRatio || '1:1'] || '0 0 800 800';
-            const { text: raw } = await generateUnifiedTextWorker(env, {
-              primaryModel: getDefaultInternalModel(env),
-              contents: `Create a high-craft, layered, editorial-grade SVG illustration for: "${prompt || 'Abstract geometric moon landscape'}". Use viewBox="${viewBox}". Include clean gradients, rich geometric layers, and balanced composition. Return ONLY valid raw <svg ...>...</svg> markup with no markdown fences.`,
-              thinkingLevel: 'MINIMAL',
-            });
-            const svgMatch = raw.match(/<svg[\s\S]*<\/svg>/i);
-            if (!svgMatch) return jsonResponse({ error: 'Model did not return valid SVG markup.' }, 500);
-            return jsonResponse({
-              imageUrl: `data:image/svg+xml;base64,${utf8ToBase64(svgMatch[0])}`,
-              svgMarkup: svgMatch[0],
-              modelUsed: 'LUNA Vector Studio',
-            });
-          }
+            targetingTips?: string[];
+            launchChecklist?: string[];
+          }>(text, {});
 
-          const openAiKeys = getUsableOpenAiKeys(getWorkerOpenAiKeys(env));
-          const hasGemini = hasUsableGeminiKey(env);
-          let lastErr: unknown;
+          const safeBrand = (brandName || 'Your Brand').trim();
+          const safeColor = /^#[0-9a-fA-F]{6}$/.test(String(parsed.brandColor || ''))
+            ? String(parsed.brandColor)
+            : '#7C52DC';
 
-          if (hasGemini) {
-            try {
-              const parts: Array<Record<string, unknown>> = [];
-              if (imageBase64) parts.push({ inlineData: { data: imageBase64, mimeType: mimeType || 'image/png' } });
-              parts.push({ text: prompt || 'Minimalist architectural interior' });
+          const scenes =
+            Array.isArray(parsed.scenes) && parsed.scenes.length > 0
+              ? parsed.scenes.slice(0, 6).map((s, i) => ({
+                  timeRange: String(s.timeRange || `${i * Math.round(duration / sceneCount)}s-${(i + 1) * Math.round(duration / sceneCount)}s`),
+                  visual: String(s.visual || `Dynamic showcase shot for ${safeBrand}`),
+                  onScreenText: String(s.onScreenText || safeBrand),
+                  voiceover: String(s.voiceover || ''),
+                }))
+              : [
+                  {
+                    timeRange: `0s-${Math.round(duration / 3)}s`,
+                    visual: `Bold opening frame highlighting ${safeBrand}`,
+                    onScreenText: `Meet ${safeBrand}`,
+                    voiceover: `Ready for something better? Discover ${safeBrand}.`,
+                  },
+                  {
+                    timeRange: `${Math.round(duration / 3)}s-${Math.round((duration * 2) / 3)}s`,
+                    visual: 'Clean product benefit highlight with kinetic typography',
+                    onScreenText: (productDescription || 'Built for real results').slice(0, 42),
+                    voiceover: productDescription || `${safeBrand} delivers real value every day.`,
+                  },
+                  {
+                    timeRange: `${Math.round((duration * 2) / 3)}s-${duration}s`,
+                    visual: 'Strong branded end card with clear call to action',
+                    onScreenText: targetCta,
+                    voiceover: `${targetCta} with ${safeBrand} today.`,
+                  },
+                ];
 
-              const response = await runWithWorkerGeminiKeyRotation(env, (apiKey) =>
-                callGeminiGenerateContent(
-                  env,
-                  'gemini-3.1-flash-lite-image',
-                  buildRestPayload({
-                    contents: [{ role: 'user', parts }],
-                    generationConfig: { imageConfig: { aspectRatio: aspectRatio || '1:1' } },
-                  }),
-                  apiKey,
-                ),
-              );
-
-              const images: string[] = [];
-              for (const part of response.candidates?.[0]?.content?.parts || []) {
-                if (part.inlineData?.data) {
-                  images.push(`data:${part.inlineData.mimeType || 'image/png'};base64,${part.inlineData.data}`);
-                }
-              }
-              if (images.length > 0) return jsonResponse({ images, modelUsed: 'LUNA Image Studio' });
-            } catch (err) {
-              lastErr = err;
-              if (openAiKeys.length === 0) throw err;
-            }
-          }
-
-          for (const openAiKey of openAiKeys) {
-            try {
-              const imageUrl = await callOpenAiImageGeneration({
-                apiKey: openAiKey,
-                prompt: prompt || 'Minimalist architectural interior',
-                aspectRatio,
-              });
-              return jsonResponse({ images: [imageUrl], modelUsed: 'LUNA Image Studio (DALL-E 3)' });
-            } catch (openAiErr) {
-              lastErr = openAiErr;
-            }
-          }
-
-          if (lastErr) throw lastErr;
-          return jsonResponse({ error: 'No image data was returned by the model.' }, 500);
+          return jsonResponse({
+            campaignTitle: String(parsed.campaignTitle || `${safeBrand} Launch Campaign`),
+            tagline: String(parsed.tagline || `${safeBrand} — Made for you`),
+            brandColor: safeColor,
+            hooks:
+              Array.isArray(parsed.hooks) && parsed.hooks.length > 0
+                ? parsed.hooks.slice(0, 5)
+                : [{ label: 'Primary Hook', text: `Discover why everyone is switching to ${safeBrand}.` }],
+            scenes,
+            captions: {
+              tiktokReels: String(parsed.captions?.tiktokReels || `${safeBrand}: ${productDescription || ''} ${targetCta}`),
+              metaInstagram: String(parsed.captions?.metaInstagram || `${safeBrand} — ${productDescription || ''} ${targetCta}`),
+              linkedinYoutube: String(parsed.captions?.linkedinYoutube || `Introducing ${safeBrand}: ${productDescription || ''}`),
+              googleSearchHeadline: String(parsed.captions?.googleSearchHeadline || `${safeBrand} | ${targetCta}`).slice(0, 30),
+              googleSearchDesc: String(parsed.captions?.googleSearchDesc || (productDescription || `Explore ${safeBrand} today.`)).slice(0, 90),
+            },
+            targetingTips: Array.isArray(parsed.targetingTips) ? parsed.targetingTips.slice(0, 6) : [],
+            launchChecklist: Array.isArray(parsed.launchChecklist) ? parsed.launchChecklist.slice(0, 6) : [],
+            modelUsed,
+          });
         } catch (err) {
           const formatted = formatGeminiError(err);
-          const requiresPaidKey = formatted.status === 403 || formatted.status === 429;
-          return jsonResponse(
-            {
-              error: requiresPaidKey
-                ? 'Raster image generation requires a billing-enabled API key in Worker Variables and Secrets. Vector SVG Artwork and Image Analysis still work directly.'
-                : formatted.message,
-              requiresPaidKey,
-            },
-            formatted.status,
-          );
+          return jsonResponse({ error: formatted.message }, formatted.status);
         }
       }
 

@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Check,
   ChevronDown,
+  ChevronRight,
   Code2,
   Compass,
   Copy,
@@ -11,19 +12,22 @@ import {
   ExternalLink,
   FileSearch,
   FileText,
+  Film,
   GitBranch,
   Globe,
   Image as ImageIcon,
   Layers,
-  ListTodo,
   Loader2,
   Mic,
   MicOff,
+  MoreHorizontal,
   Paperclip,
   Pencil,
+  Plus,
   RotateCcw,
-  SlidersHorizontal,
+  Search,
   Square,
+  Terminal,
   ThumbsDown,
   ThumbsUp,
   Volume2,
@@ -104,11 +108,11 @@ export function ChatWorkspace({
 }: ChatWorkspaceProps) {
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
-  const [thinkingLevel, setThinkingLevel] = useState<ThinkingDepth>('MINIMAL');
+  const [thinkingLevel] = useState<ThinkingDepth>('MINIMAL');
   const [outputTarget, setOutputTarget] = useState<ChatOutputTarget>('auto');
   const [useSearch, setUseSearch] = useState(false);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
-  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [moreUploadsOpen, setMoreUploadsOpen] = useState(false);
   const [openExportMenuMsgId, setOpenExportMenuMsgId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [feedbackMap, setFeedbackMap] = useState<Record<string, FeedbackValue>>(() => {
@@ -133,7 +137,6 @@ export function ChatWorkspace({
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const attachPopoverRef = useRef<HTMLDivElement>(null);
-  const toolsPopoverRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -157,18 +160,16 @@ export function ChatWorkspace({
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 192)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
   }, [input]);
 
   useEffect(() => {
-    if (!attachMenuOpen && !toolsMenuOpen && !openExportMenuMsgId) return;
+    if (!attachMenuOpen && !openExportMenuMsgId) return;
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (attachPopoverRef.current && !attachPopoverRef.current.contains(target)) {
         setAttachMenuOpen(false);
-      }
-      if (toolsPopoverRef.current && !toolsPopoverRef.current.contains(target)) {
-        setToolsMenuOpen(false);
+        setMoreUploadsOpen(false);
       }
       const el = e.target as HTMLElement;
       if (!el.closest('[data-msg-export-menu]')) {
@@ -178,7 +179,7 @@ export function ChatWorkspace({
     const onEscape = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
         setAttachMenuOpen(false);
-        setToolsMenuOpen(false);
+        setMoreUploadsOpen(false);
         setOpenExportMenuMsgId(null);
       }
     };
@@ -188,7 +189,7 @@ export function ChatWorkspace({
       document.removeEventListener('mousedown', onPointerDown);
       document.removeEventListener('keydown', onEscape);
     };
-  }, [attachMenuOpen, toolsMenuOpen, openExportMenuMsgId]);
+  }, [attachMenuOpen, openExportMenuMsgId]);
 
   const setFeedback = (msgId: string, val: FeedbackValue) => {
     setFeedbackMap((prev) => {
@@ -357,36 +358,6 @@ export function ChatWorkspace({
     }
   };
 
-  // Maximum 3 concise suggested prompts for the clean home screen
-  const suggestedPrompts = [
-    {
-      label: 'Debug async code',
-      icon: Code2,
-      onClick: () => {
-        setInput('Review an async TypeScript API handler for race conditions, retries, and clean error handling.');
-        textareaRef.current?.focus();
-      },
-    },
-    {
-      label: 'Draft a PDF report',
-      icon: FileText,
-      onClick: () => {
-        setOutputTarget('pdf');
-        setInput('Create a structured 4-page executive PDF report on enterprise AI security best practices.');
-        textareaRef.current?.focus();
-      },
-    },
-    {
-      label: 'Research with sources',
-      icon: Compass,
-      onClick: () => {
-        setUseSearch(true);
-        setInput('Compare 2026 renewable energy storage technologies with cited market cost figures.');
-        textareaRef.current?.focus();
-      },
-    },
-  ];
-
   const outputTargetLabel: Record<ChatOutputTarget, string> = {
     auto: 'Auto',
     pdf: 'PDF',
@@ -394,40 +365,72 @@ export function ChatWorkspace({
     pptx: 'PPTX',
   };
 
+  const isMultiline = input.includes('\n') || input.length > 72;
+  const hasPayload = Boolean(input.trim() || attachments.length > 0);
+  const currentModelInfo = getLunaModelInfo(selectedModel);
+  const compactModelLabel =
+    selectedModel === LUNA_MODELS[0]?.id
+      ? 'Auto'
+      : currentModelInfo.label.replace(/^LUNA\s+/i, '').slice(0, 14);
+
   const renderComposer = (centered: boolean) => (
     <div className="w-full">
       {voiceError && (
-        <div className="mb-2 text-xs text-red-500 bg-red-500/10 border border-red-500/20 rounded-xl px-3 py-2">
+        <div className="mb-2 text-xs text-red-400 bg-red-500/10 border border-red-500/20 rounded-xl px-3 py-2">
           {voiceError}
         </div>
       )}
 
-      {attachments.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 mb-2">
+      {(attachments.length > 0 || useSearch || outputTarget !== 'auto') && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-2 px-1">
+          {useSearch && (
+            <button
+              type="button"
+              onClick={() => setUseSearch(false)}
+              title="Disable Web Search"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#3B5CE6]/15 text-[#7BA0FF] border border-[#3B5CE6]/30"
+            >
+              <Search className="w-3 h-3" />
+              <span>Search web</span>
+              <X className="w-3 h-3" />
+            </button>
+          )}
+          {outputTarget !== 'auto' && (
+            <button
+              type="button"
+              onClick={() => setOutputTarget('auto')}
+              title="Reset output format"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#3B5CE6]/15 text-[#7BA0FF] border border-[#3B5CE6]/30"
+            >
+              <FileText className="w-3 h-3" />
+              <span>{outputTargetLabel[outputTarget]}</span>
+              <X className="w-3 h-3" />
+            </button>
+          )}
           {attachments.map((att, idx) => {
             const isImage = att.mimeType.startsWith('image/') && att.base64Data;
             return (
               <div
                 key={idx}
-                className="inline-flex items-center gap-2 px-2.5 py-1 rounded-xl bg-[#F7F7F9] dark:bg-[#18181D] border border-[#E6E5EE] dark:border-[#2A2A34] text-xs"
+                className="inline-flex items-center gap-2 px-2.5 py-1 rounded-full bg-[#F1F3F5] dark:bg-[#1E1F22] border border-[#DDE3EE] dark:border-white/[0.1] text-xs"
               >
                 {isImage ? (
                   <img
                     src={`data:${att.mimeType};base64,${att.base64Data}`}
                     alt={att.name}
-                    className="w-5 h-5 rounded object-cover shrink-0"
+                    className="w-4 h-4 rounded object-cover shrink-0"
                   />
                 ) : (
-                  <Paperclip className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5] shrink-0" />
+                  <Paperclip className="w-3 h-3 text-[#7BA0FF] shrink-0" />
                 )}
                 <span className="truncate max-w-[140px] font-medium">{att.name}</span>
                 <button
                   type="button"
                   aria-label={`Remove ${att.name}`}
                   onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                  className="text-[#666474] hover:text-red-500 transition-colors"
+                  className="text-[#9AA0A6] hover:text-red-400 transition-colors"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <X className="w-3 h-3" />
                 </button>
               </div>
             );
@@ -435,370 +438,327 @@ export function ChatWorkspace({
         </div>
       )}
 
-      <div className="rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#FFFFFF] dark:bg-[#18181D] shadow-[0_2px_16px_rgba(0,0,0,0.04)] dark:shadow-[0_4px_20px_rgba(0,0,0,0.28)] px-3.5 sm:px-4 pt-3 pb-2.5 focus-within:border-[#7C52DC]/75 dark:focus-within:border-[#9670F5]/75 transition-colors duration-150">
+      {/* Pill Composer matching the exact reference screenshot */}
+      <div
+        className={`relative flex ${
+          isMultiline ? 'items-end rounded-[26px] py-2.5' : 'items-center rounded-full min-h-[58px] py-1.5'
+        } gap-2 px-3 sm:px-3.5 bg-[#F4F6F9] dark:bg-[#1E1F22] border border-[#DDE3EE] dark:border-white/[0.08] shadow-[0_6px_30px_rgba(0,0,0,0.06)] dark:shadow-[0_10px_36px_rgba(0,0,0,0.42)] focus-within:border-[#3B5CE6]/60 dark:focus-within:border-white/[0.18] transition-colors duration-150`}
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          className="hidden"
+          onChange={handleFilesSelected}
+        />
+        <input
+          ref={imageInputRef}
+          type="file"
+          accept="image/*"
+          multiple
+          className="hidden"
+          onChange={handleFilesSelected}
+        />
+
+        {/* Left + / × Menu Button & Exact Grouped Popover */}
+        <div className="relative shrink-0" ref={attachPopoverRef}>
+          <button
+            type="button"
+            onClick={() => {
+              setAttachMenuOpen((o) => {
+                if (o) setMoreUploadsOpen(false);
+                return !o;
+              });
+            }}
+            title={attachMenuOpen ? 'Close menu' : 'Add files or tools'}
+            aria-label={attachMenuOpen ? 'Close menu' : 'Add files or tools'}
+            aria-expanded={attachMenuOpen}
+            className="inline-flex items-center justify-center w-9 h-9 rounded-full text-[#4B5563] dark:text-[#E2E4E9] hover:bg-black/5 dark:hover:bg-white/[0.08] transition-colors duration-150"
+          >
+            {attachMenuOpen ? <X className="w-[19px] h-[19px]" /> : <Plus className="w-[19px] h-[19px]" />}
+          </button>
+
+          {attachMenuOpen && (
+            <div
+              role="menu"
+              className={`absolute start-0 w-[248px] max-w-[calc(100vw-2.5rem)] rounded-2xl border border-[#DDE3EE] dark:border-white/[0.08] bg-white dark:bg-[#1E1F20] shadow-[0_14px_42px_rgba(0,0,0,0.18)] dark:shadow-[0_16px_44px_rgba(0,0,0,0.65)] py-2 z-40 ${
+                centered ? 'top-full mt-3' : 'bottom-full mb-3'
+              }`}
+            >
+              {/* Group 1: Uploads & More */}
+              <div className="px-1.5 space-y-0.5">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAttachMenuOpen(false);
+                    fileInputRef.current?.click();
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
+                >
+                  <Paperclip className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
+                  <span>Upload files</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAttachMenuOpen(false);
+                    imageInputRef.current?.click();
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
+                >
+                  <ImageIcon className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
+                  <span>Upload images</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => setMoreUploadsOpen((v) => !v)}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
+                >
+                  <span className="inline-flex items-center gap-3">
+                    <MoreHorizontal className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
+                    <span>More tools</span>
+                  </span>
+                  <ChevronRight
+                    className={`w-4 h-4 text-[#6B7280] dark:text-[#9AA0A6] transition-transform ${
+                      moreUploadsOpen ? 'rotate-90' : ''
+                    }`}
+                  />
+                </button>
+
+                {moreUploadsOpen && (
+                  <div className="ps-4 pe-1 pb-1 space-y-0.5">
+                    {(
+                      [
+                        { id: 'coding', label: labels.codingAgent, icon: Code2 },
+                        { id: 'websites', label: labels.websiteBuilder, icon: Globe },
+                        { id: 'files', label: labels.fileAnalysis, icon: FileSearch },
+                        { id: 'research', label: labels.deepResearch, icon: Compass },
+                      ] as const
+                    ).map((item) => {
+                      const Icon = item.icon;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            setAttachMenuOpen(false);
+                            setMoreUploadsOpen(false);
+                            onSwitchMode(item.id);
+                          }}
+                          className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] text-[#4B5563] dark:text-[#D1D5DB] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAttachMenuOpen(false);
+                        setMoreUploadsOpen(false);
+                        onOpenVoiceAssistant();
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[12.5px] text-[#4B5563] dark:text-[#D1D5DB] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
+                    >
+                      <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{labels.voiceAssistant}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="my-1.5 mx-3 border-t border-[#E5E7EB] dark:border-white/[0.08]" />
+
+              {/* Group 2: Real LUNA Actions (No image generation) */}
+              <div className="px-1.5 space-y-0.5">
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={useSearch}
+                  onClick={() => {
+                    setUseSearch((v) => !v);
+                    setAttachMenuOpen(false);
+                  }}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
+                >
+                  <span className="inline-flex items-center gap-3">
+                    <Search className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
+                    <span>Search web</span>
+                  </span>
+                  {useSearch && <Check className="w-3.5 h-3.5 text-[#7BA0FF]" />}
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAttachMenuOpen(false);
+                    onSwitchMode('presentations');
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
+                >
+                  <Layers className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
+                  <span>Presentations</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOutputTarget('pdf');
+                    setAttachMenuOpen(false);
+                    textareaRef.current?.focus();
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
+                >
+                  <FileText className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
+                  <span>Create PDF</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAttachMenuOpen(false);
+                    onSwitchMode('promo');
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
+                >
+                  <Film className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
+                  <span>Create ad video</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAttachMenuOpen(false);
+                    onSwitchMode('python');
+                  }}
+                  className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
+                >
+                  <Terminal className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
+                  <span>Python compiler</span>
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Center Input */}
         <textarea
           ref={textareaRef}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={transcribing ? 'Transcribing audio...' : labels.composerPlaceholder}
-          rows={centered ? 2 : 1}
-          className={`w-full resize-none bg-transparent text-[15px] leading-relaxed text-[#14131A] dark:text-[#F2F2F6] placeholder:text-[#666474] dark:placeholder:text-[#8E8C9E] focus:outline-none ${
-            centered ? 'min-h-[54px]' : 'min-h-[38px]'
-          } max-h-48`}
+          placeholder={transcribing ? 'Transcribing audio...' : 'Ask LUNA'}
+          rows={1}
+          className="flex-1 min-w-0 resize-none bg-transparent text-[15px] leading-6 py-1.5 text-[#1A1D26] dark:text-[#F1F3F5] placeholder:text-[#6B7280] dark:placeholder:text-[#9AA0A6] focus:outline-none max-h-40"
         />
 
-        <div className="mt-2 pt-1.5 flex items-center justify-between gap-2">
-          {/* Compact Left Controls Inside Input: Attachment, Voice, Tools */}
-          <div className="flex items-center gap-0.5 min-w-0">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              className="hidden"
-              onChange={handleFilesSelected}
-            />
-            <input
-              ref={imageInputRef}
-              type="file"
-              accept="image/*"
-              multiple
-              className="hidden"
-              onChange={handleFilesSelected}
-            />
-
-            {/* Single Attachment Menu (File / Image) */}
-            <div className="relative" ref={attachPopoverRef}>
-              <button
-                type="button"
-                onClick={() => {
-                  setAttachMenuOpen((o) => !o);
-                  setToolsMenuOpen(false);
-                }}
-                title="Attach file or image"
-                aria-label="Attach file or image"
-                aria-expanded={attachMenuOpen}
-                className="p-2 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors duration-150"
-              >
-                <Paperclip className="w-4 h-4" />
-              </button>
-
-              {attachMenuOpen && (
-                <div
-                  role="menu"
-                  className={`absolute start-0 w-44 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] shadow-xl p-1.5 z-30 space-y-0.5 ${
-                    centered ? 'top-full mt-2' : 'bottom-full mb-2'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setAttachMenuOpen(false);
-                      fileInputRef.current?.click();
-                    }}
-                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] transition-colors"
-                  >
-                    <FileText className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5]" />
-                    <span>Upload file</span>
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setAttachMenuOpen(false);
-                      imageInputRef.current?.click();
-                    }}
-                    className="w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] transition-colors"
-                  >
-                    <ImageIcon className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5]" />
-                    <span>Upload image</span>
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* Voice Dictation */}
-            <button
-              type="button"
-              onClick={toggleRecording}
-              title={recording ? 'Stop recording' : 'Voice input'}
-              aria-label={recording ? 'Stop voice dictation' : 'Start voice dictation'}
-              className={`p-2 rounded-[10px] transition-colors duration-150 ${
-                recording
-                  ? 'bg-red-500/15 text-red-500'
-                  : 'text-[#666474] dark:text-[#9492A2] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
-              }`}
+        {/* Right Controls: Auto Model Dropdown, Mic, and Send/Stop when active */}
+        <div className="flex items-center gap-1 shrink-0">
+          <div className="relative inline-flex items-center">
+            <span className="pointer-events-none inline-flex items-center gap-1 ps-2.5 pe-1.5 py-1.5 text-[13px] font-medium text-[#374151] dark:text-[#E2E4E9] select-none">
+              <span>{compactModelLabel}</span>
+              <ChevronDown className="w-3.5 h-3.5 text-[#6B7280] dark:text-[#9AA0A6]" />
+            </span>
+            <select
+              value={selectedModel}
+              onChange={(e) => onSelectModel(e.target.value)}
+              aria-label="Select AI Model"
+              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
             >
-              {recording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            </button>
-
-            {/* Single Clean Tools Menu Inside Input */}
-            <div className="relative" ref={toolsPopoverRef}>
-              <button
-                type="button"
-                onClick={() => {
-                  setToolsMenuOpen((o) => !o);
-                  setAttachMenuOpen(false);
-                }}
-                aria-expanded={toolsMenuOpen}
-                aria-haspopup="menu"
-                title={labels.tools}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[10px] text-xs font-medium transition-colors duration-150 ${
-                  useSearch || outputTarget !== 'auto'
-                    ? 'bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]'
-                    : 'text-[#666474] dark:text-[#9492A2] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
-                }`}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>{labels.tools}</span>
-              </button>
-
-              {toolsMenuOpen && (
-                <div
-                  role="menu"
-                  className={`absolute start-0 w-64 max-w-[calc(100vw-2rem)] rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] shadow-xl p-2 z-30 space-y-2 ${
-                    centered ? 'top-full mt-2' : 'bottom-full mb-2'
-                  }`}
-                >
-                  {/* Web Search & Voice Mode */}
-                  <div className="space-y-0.5">
-                    <button
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={useSearch}
-                      onClick={() => setUseSearch((v) => !v)}
-                      className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-[10px] text-xs font-medium transition-colors ${
-                        useSearch
-                          ? 'bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]'
-                          : 'text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C]'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-2">
-                        <Globe className="w-3.5 h-3.5" />
-                        <span>{labels.webSearch}</span>
-                      </span>
-                      {useSearch && <Check className="w-3.5 h-3.5" />}
-                    </button>
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setToolsMenuOpen(false);
-                        onOpenVoiceAssistant();
-                      }}
-                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] transition-colors"
-                    >
-                      <Volume2 className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5]" />
-                      <span>{labels.voiceAssistant}</span>
-                    </button>
-                  </div>
-
-                  {/* Direct File Output */}
-                  <div className="pt-1.5 border-t border-[#E6E5EE] dark:border-[#2A2A34]">
-                    <div className="px-2.5 py-1 text-[11px] font-medium text-[#666474] dark:text-[#9492A2]">
-                      Output Format
-                    </div>
-                    <div className="grid grid-cols-2 gap-1">
-                      {(
-                        [
-                          { id: 'auto', label: 'Auto' },
-                          { id: 'pdf', label: 'PDF' },
-                          { id: 'docx', label: 'Word' },
-                          { id: 'pptx', label: 'Slides' },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => {
-                            setOutputTarget(opt.id);
-                            setToolsMenuOpen(false);
-                          }}
-                          className={`px-2.5 py-1.5 rounded-lg text-xs font-medium text-start transition-colors ${
-                            outputTarget === opt.id
-                              ? 'bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]'
-                              : 'text-[#4B4958] dark:text-[#C5C3D1] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C]'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* Reasoning Depth */}
-                  <div className="pt-1.5 border-t border-[#E6E5EE] dark:border-[#2A2A34] px-2.5 py-1 flex items-center justify-between gap-2">
-                    <span className="text-[11px] font-medium text-[#666474] dark:text-[#9492A2]">
-                      Reasoning
-                    </span>
-                    <select
-                      value={thinkingLevel}
-                      onChange={(e) => setThinkingLevel(e.target.value as ThinkingDepth)}
-                      aria-label="Reasoning Depth"
-                      className="px-2 py-1 rounded-lg border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#121215] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] focus:outline-none cursor-pointer"
-                    >
-                      <option value="MINIMAL">Instant</option>
-                      <option value="LOW">Fast</option>
-                      <option value="MEDIUM">Balanced</option>
-                      <option value="HIGH">Deep</option>
-                      <option value="XHIGH">Max</option>
-                    </select>
-                  </div>
-
-                  {/* Open Specialized Workspace */}
-                  <div className="pt-1.5 border-t border-[#E6E5EE] dark:border-[#2A2A34]">
-                    <div className="px-2.5 py-1 text-[11px] font-medium text-[#666474] dark:text-[#9492A2]">
-                      Open Workspace
-                    </div>
-                    <div className="grid grid-cols-1 gap-0.5 max-h-44 overflow-y-auto">
-                      {(
-                        [
-                          { id: 'coding', label: labels.codingAgent, icon: Code2 },
-                          { id: 'documents', label: labels.documentStudio, icon: FileText },
-                          { id: 'presentations', label: labels.presentationStudio, icon: Layers },
-                          { id: 'research', label: labels.deepResearch, icon: Compass },
-                          { id: 'images', label: labels.imageStudio, icon: ImageIcon },
-                          { id: 'websites', label: labels.websiteBuilder, icon: Globe },
-                          { id: 'planning', label: labels.planningMode, icon: ListTodo },
-                          { id: 'files', label: labels.fileAnalysis, icon: FileSearch },
-                        ] as const
-                      ).map((item) => {
-                        const Icon = item.icon;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setToolsMenuOpen(false);
-                              onSwitchMode(item.id);
-                            }}
-                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-[10px] text-xs font-medium text-[#4B4958] dark:text-[#C5C3D1] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors"
-                          >
-                            <Icon className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5]" />
-                            <span>{item.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {useSearch && (
-              <button
-                type="button"
-                onClick={() => setUseSearch(false)}
-                title="Disable Web Search"
-                className="hidden sm:inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]"
-              >
-                <Globe className="w-3 h-3" />
-                <span>Search</span>
-                <X className="w-3 h-3" />
-              </button>
-            )}
-
-            {outputTarget !== 'auto' && (
-              <button
-                type="button"
-                onClick={() => setOutputTarget('auto')}
-                title="Reset output format"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]"
-              >
-                <span>{outputTargetLabel[outputTarget]}</span>
-                <X className="w-3 h-3" />
-              </button>
-            )}
+              {LUNA_MODELS.map((m) => (
+                <option key={m.id} value={m.id} className="bg-white dark:bg-[#1E1F22] text-[#1A1D26] dark:text-[#F1F3F5]">
+                  {m.label}
+                </option>
+              ))}
+            </select>
           </div>
 
-          {/* Right Controls Inside Input: Single Compact Model Selector + Send / Stop */}
-          <div className="flex items-center gap-1.5 shrink-0">
-            <div className="relative inline-flex items-center">
-              <select
-                value={selectedModel}
-                onChange={(e) => onSelectModel(e.target.value)}
-                aria-label="Select AI Model"
-                className="appearance-none ps-2.5 pe-6 py-1.5 rounded-lg bg-transparent hover:bg-[#F1F0F6] dark:hover:bg-[#23232C] text-xs font-medium text-[#595766] dark:text-[#A3A1B0] hover:text-[#14131A] dark:hover:text-[#F2F2F6] focus:outline-none cursor-pointer transition-colors duration-150"
-              >
-                {LUNA_MODELS.map((m) => (
-                  <option key={m.id} value={m.id} className="bg-white dark:bg-[#18181D]">
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-              <ChevronDown className="w-3 h-3 text-[#666474] dark:text-[#9492A2] pointer-events-none absolute end-1.5" />
-            </div>
+          <button
+            type="button"
+            onClick={toggleRecording}
+            title={recording ? 'Stop recording' : 'Voice input'}
+            aria-label={recording ? 'Stop voice dictation' : 'Start voice dictation'}
+            className={`inline-flex items-center justify-center w-9 h-9 rounded-full transition-colors duration-150 ${
+              recording
+                ? 'bg-red-500/20 text-red-400'
+                : 'text-[#374151] dark:text-[#E2E4E9] hover:bg-black/5 dark:hover:bg-white/[0.08]'
+            }`}
+          >
+            {recording ? <MicOff className="w-[18px] h-[18px]" /> : <Mic className="w-[18px] h-[18px]" />}
+          </button>
 
-            {isStreaming ? (
-              <button
-                type="button"
-                onClick={onStopStreaming}
-                aria-label={labels.stop}
-                title={labels.stop}
-                className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-[#14131A] dark:bg-[#F2F2F6] text-white dark:text-[#121215] hover:opacity-90 transition-opacity duration-150"
-              >
-                <Square className="w-3 h-3 fill-current" />
-              </button>
-            ) : (
+          {isStreaming ? (
+            <button
+              type="button"
+              onClick={onStopStreaming}
+              aria-label={labels.stop}
+              title={labels.stop}
+              className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#1A1D26] dark:bg-[#F1F3F5] text-white dark:text-[#07080D] hover:opacity-90 transition-opacity"
+            >
+              <Square className="w-3 h-3 fill-current" />
+            </button>
+          ) : (
+            hasPayload && (
               <button
                 type="button"
                 onClick={handleSubmit}
-                disabled={!input.trim() && attachments.length === 0}
                 aria-label={labels.send}
                 title={labels.send}
-                className="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-[#7C52DC] hover:bg-[#6B42CB] dark:bg-[#9670F5] dark:hover:bg-[#A483F8] text-white transition-colors duration-150 disabled:opacity-30 disabled:cursor-not-allowed"
+                className="inline-flex items-center justify-center w-9 h-9 rounded-full bg-[#3B5CE6] hover:bg-[#496BF0] text-white transition-colors"
               >
                 <ArrowUp className="w-4 h-4" />
               </button>
-            )}
-          </div>
+            )
+          )}
         </div>
       </div>
     </div>
   );
 
-  /* HOME SCREEN: Centered Greeting, Centered Large Input, and at most 3 small suggested prompts */
+  /* HOME SCREEN: Exact reference midnight-navy radial glow canvas, animated opening emblem, centered prompt, sleek dark pill, Chat / Task toggle */
   if (isEmptyState) {
     return (
-      <div className="flex-1 h-full flex flex-col items-center justify-center px-4 sm:px-6 pb-10 overflow-y-auto overflow-x-hidden bg-[#FFFFFF] dark:bg-[#121215]">
-        <div className="w-full max-w-[700px] mx-auto flex flex-col items-center luna-home-reveal">
-          <div className="mb-4">
+      <div className="luna-home-canvas flex-1 h-full flex flex-col items-center justify-center px-4 sm:px-6 pb-14 pt-16 overflow-y-auto overflow-x-hidden">
+        <div className="w-full max-w-[680px] mx-auto flex flex-col items-center">
+          <div className="mb-6 luna-home-reveal">
             <LunaLogo size={48} showWordmark={false} variant="circle" animateOpening={true} />
           </div>
 
-          <h1 className="font-display text-2xl sm:text-[30px] font-semibold tracking-tight text-center text-[#14131A] dark:text-[#F2F2F6] mb-6 text-balance">
-            {labels.welcomeTitle}
+          <h1 className="luna-home-reveal-1 font-display text-[30px] sm:text-[38px] font-normal tracking-[-0.02em] text-center mb-8 text-[#1A1D26] dark:text-[#F1F3F5]">
+            Where should we start?
           </h1>
 
-          {renderComposer(true)}
+          <div className="w-full luna-home-reveal-2">{renderComposer(true)}</div>
 
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
-            {suggestedPrompts.slice(0, 3).map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.label}
-                  type="button"
-                  onClick={item.onClick}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#24242E] bg-[#F7F7F9]/65 dark:bg-[#16161B] hover:bg-white dark:hover:bg-[#1E1E25] hover:border-[#7C52DC]/50 dark:hover:border-[#9670F5]/50 text-xs font-medium text-[#4B4958] dark:text-[#B4B2C2] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors duration-150"
-                >
-                  <Icon className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5] shrink-0" />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
+          {/* Chat | Task mode toggle directly beneath composer matching reference screenshot */}
+          <div className="mt-5 flex items-center justify-center gap-2 luna-home-reveal-3">
+            <button
+              type="button"
+              aria-pressed="true"
+              className="px-4 py-1.5 rounded-full bg-[#E5E7EB] dark:bg-[#28292D] border border-[#D1D5DB] dark:border-white/[0.08] text-[13px] font-medium text-[#111827] dark:text-[#F1F3F5] transition-colors"
+            >
+              Chat
+            </button>
+            <button
+              type="button"
+              onClick={() => onSwitchMode('planning')}
+              className="px-3.5 py-1.5 rounded-full text-[13px] font-medium text-[#5A6375] dark:text-[#9AA0A6] hover:text-[#111827] dark:hover:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.05] transition-colors"
+            >
+              Task
+            </button>
           </div>
         </div>
       </div>
     );
   }
 
-  /* CHAT SCREEN: Clean Centered Stream + Fixed Bottom Composer */
+  /* CHAT SCREEN: Clean Centered Stream + Fixed Bottom Pill Composer */
   return (
-    <div className="flex flex-col h-full bg-[#FFFFFF] dark:bg-[#121215] overflow-x-hidden">
+    <div className="flex flex-col h-full bg-[#FFFFFF] dark:bg-[#07080D] overflow-x-hidden">
       <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 sm:px-6 pt-5 pb-4">
         <div className="max-w-3xl mx-auto space-y-6 pb-2">
           {messages.map((msg, msgIndex) => {
@@ -807,7 +767,7 @@ export function ChatWorkspace({
               !isUser && isStreaming && msgIndex === messages.length - 1;
             const isLatestMessage = msgIndex === messages.length - 1;
             const feedback = feedbackMap[msg.id];
-            const msgModelLabel = getLunaModelInfo(msg.model || selectedModel).label;
+            const msgModelInfo = getLunaModelInfo(msg.model || selectedModel);
 
             return (
               <div
@@ -815,24 +775,29 @@ export function ChatWorkspace({
                 className={`group flex flex-col min-w-0 ${isUser ? 'items-end' : 'items-start'}`}
               >
                 {!isUser && (
-                  <div className="flex items-center gap-2 mb-1.5 text-xs text-[#666474] dark:text-[#9492A2]">
+                  <div className="flex flex-wrap items-center gap-1.5 mb-1.5 text-xs text-[#5A6375] dark:text-[#98A2B3]">
                     <LunaLogo
                       size={20}
                       showWordmark={false}
                       variant="circle"
                       isAnswering={isLastAssistantStreaming}
                     />
-                    <span className="font-display font-medium text-[#14131A] dark:text-[#F2F2F6]">
-                      {msgModelLabel}
+                    <span className="font-display font-medium text-[#1A1D26] dark:text-[#EFF2F7]">
+                      {msgModelInfo.label}
                     </span>
+                    {msgModelInfo.engineName !== msgModelInfo.label && (
+                      <span className="text-[11px] text-[#5A6375] dark:text-[#98A2B3]">
+                        · {msgModelInfo.engineName}
+                      </span>
+                    )}
                   </div>
                 )}
 
                 <div
                   className={`min-w-0 ${
                     isUser
-                      ? 'max-w-[90%] sm:max-w-[78%] px-4 py-2.5 rounded-2xl bg-[#F1F0F6] dark:bg-[#202027] text-[#14131A] dark:text-[#F2F2F6]'
-                      : 'w-full px-0.5 py-0.5 text-[#14131A] dark:text-[#F2F2F6]'
+                      ? 'max-w-[90%] sm:max-w-[78%] px-4 py-2.5 rounded-3xl bg-[#E8EEFD] dark:bg-[#1E2947] text-[#1A1D26] dark:text-[#EFF2F7]'
+                      : 'w-full px-0.5 py-0.5 text-[#1A1D26] dark:text-[#EFF2F7]'
                   }`}
                 >
                   {msg.attachments && msg.attachments.length > 0 && (
@@ -938,7 +903,9 @@ export function ChatWorkspace({
                                 <div className="text-[11px] text-[#666474] dark:text-[#9492A2] truncate tabular-nums">
                                   {msg.generatedFile.summary} ·{' '}
                                   {Math.max(1, Math.round(msg.generatedFile.sizeBytes / 1024))} KB
-                                  {msg.generatedFile.sources && msg.generatedFile.sources.length > 0
+                                  {msg.generatedFile.format !== 'pdf' &&
+                                  msg.generatedFile.sources &&
+                                  msg.generatedFile.sources.length > 0
                                     ? ` · ${msg.generatedFile.sources.length} sources`
                                     : ''}
                                 </div>
@@ -1071,8 +1038,8 @@ export function ChatWorkspace({
                     </div>
                   )}
 
-                  {/* Grounded Citations */}
-                  {msg.citations && msg.citations.length > 0 && (
+                  {/* Grounded Citations (hidden for PDFs per user preference) */}
+                  {msg.generatedFile?.format !== 'pdf' && msg.citations && msg.citations.length > 0 && (
                     <div className="mt-3.5 pt-2.5 border-t border-[#E6E5EE]/70 dark:border-[#2A2A34]/70">
                       <div className="text-[11px] font-medium text-[#666474] dark:text-[#9492A2] mb-1.5">
                         Sources ({msg.citations.length})
@@ -1299,7 +1266,7 @@ export function ChatWorkspace({
       </div>
 
       {/* Fixed Bottom Composer */}
-      <div className="shrink-0 px-3 sm:px-6 pb-4 pt-2 bg-[#FFFFFF] dark:bg-[#121215]">
+      <div className="shrink-0 px-3 sm:px-6 pb-4 pt-2 bg-[#FFFFFF] dark:bg-[#07080D]">
         <div className="max-w-3xl mx-auto w-full">{renderComposer(false)}</div>
       </div>
     </div>

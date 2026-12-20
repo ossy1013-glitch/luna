@@ -4,31 +4,43 @@
 @layer base {
   :root {
     --luna-bg: #FFFFFF;
-    --luna-sidebar: #F7F7F9;
+    --luna-sidebar: #F0F4F9;
     --luna-surface: #FFFFFF;
-    --luna-elevated: #F1F0F6;
-    --luna-border: #E6E5EE;
-    --luna-text: #14131A;
-    --luna-muted: #666474;
-    --luna-accent: #7C52DC;
-    --luna-accent-hover: #6B42CB;
-    --luna-accent-soft: #EDE7FA;
+    --luna-elevated: #E9EEF6;
+    --luna-border: #DDE3EE;
+    --luna-text: #1A1D26;
+    --luna-muted: #5A6375;
+    --luna-accent: #3B60E4;
+    --luna-accent-hover: #2E4FC7;
+    --luna-accent-soft: #E8EEFD;
     --font-display: 'Plus Jakarta Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
     --font-sans: 'DM Sans', 'IBM Plex Sans Arabic', system-ui, sans-serif;
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
   }
 
   .dark {
-    --luna-bg: #121215;
-    --luna-sidebar: #0C0C0F;
-    --luna-surface: #18181D;
-    --luna-elevated: #202027;
-    --luna-border: #2A2A34;
-    --luna-text: #F2F2F6;
-    --luna-muted: #9492A2;
-    --luna-accent: #9670F5;
-    --luna-accent-hover: #A483F8;
-    --luna-accent-soft: #261E3D;
+    --luna-bg: #07080D;
+    --luna-sidebar: #141414;
+    --luna-surface: #1E1F22;
+    --luna-elevated: #28292D;
+    --luna-border: rgba(255, 255, 255, 0.08);
+    --luna-text: #F1F3F5;
+    --luna-muted: #9AA0A6;
+    --luna-accent: #3B5CE6;
+    --luna-accent-hover: #4C6DF0;
+    --luna-accent-soft: #1B274D;
+  }
+
+  .luna-home-canvas {
+    background:
+      radial-gradient(ellipse 68% 54% at 50% 42%, rgba(59, 92, 230, 0.07) 0%, transparent 72%),
+      #FFFFFF;
+  }
+
+  .dark .luna-home-canvas {
+    background:
+      radial-gradient(ellipse 64% 58% at 50% 44%, rgba(28, 46, 118, 0.36) 0%, rgba(11, 14, 29, 0.9) 56%, #07080D 100%),
+      #07080D;
   }
 
   html {
@@ -166,11 +178,11 @@
 @keyframes lunaHomeReveal {
   0% {
     opacity: 0;
-    transform: translateY(8px);
+    transform: translateY(14px) scale(0.985);
   }
   100% {
     opacity: 1;
-    transform: translateY(0);
+    transform: translateY(0) scale(1);
   }
 }
 
@@ -188,13 +200,13 @@
 
 .luna-opening-emblem {
   animation:
-    lunaOpeningReveal 0.72s cubic-bezier(0.22, 1, 0.36, 1) forwards,
-    lunaOpeningFloat 5.2s ease-in-out 0.72s infinite;
+    lunaOpeningReveal 0.8s cubic-bezier(0.22, 1, 0.36, 1) forwards,
+    lunaOpeningFloat 5.2s ease-in-out 0.8s infinite;
   will-change: transform, opacity;
 }
 
 .luna-opening-ring {
-  animation: lunaOrbitSpin 5.5s linear infinite;
+  animation: lunaOrbitSpin 5s linear infinite;
   will-change: transform;
 }
 
@@ -204,7 +216,19 @@
 }
 
 .luna-home-reveal {
-  animation: lunaHomeReveal 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: lunaHomeReveal 0.48s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.luna-home-reveal-1 {
+  animation: lunaHomeReveal 0.52s cubic-bezier(0.16, 1, 0.3, 1) 0.08s both;
+}
+
+.luna-home-reveal-2 {
+  animation: lunaHomeReveal 0.54s cubic-bezier(0.16, 1, 0.3, 1) 0.16s both;
+}
+
+.luna-home-reveal-3 {
+  animation: lunaHomeReveal 0.56s cubic-bezier(0.16, 1, 0.3, 1) 0.24s both;
 }
 
 .luna-streaming-caret {

@@ -751,13 +751,17 @@ export async function generateUnifiedText(opts: {
     attemptNumber = 1,
     overrideThinking?: string,
   ) => {
-    const attemptTimeoutMs = hasAltTextProvider
+    const attemptTimeoutMs = opts.jsonMode
       ? geminiModel === 'gemini-4-hydrogen'
-        ? 11000
-        : 6500
-      : attemptNumber === 1
-        ? 12000
-        : 20000;
+        ? 22000
+        : 15000
+      : hasAltTextProvider
+        ? geminiModel === 'gemini-4-hydrogen'
+          ? 11000
+          : 6500
+        : attemptNumber === 1
+          ? 12000
+          : 20000;
     const attempt = createAttemptSignal(attemptTimeoutMs, opts.signal);
     try {
       const response = await client.models.generateContent({

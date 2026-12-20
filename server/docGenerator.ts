@@ -1,14 +1,17 @@
 import PDFDocument from 'pdfkit';
 import {
   AlignmentType,
+  BorderStyle,
   Document,
   Footer,
   Header,
   HeadingLevel,
+  ImageRun,
   Packer,
   PageBreak,
   PageNumber,
   Paragraph,
+  ShadingType,
   Table,
   TableCell,
   TableRow,
@@ -19,7 +22,7 @@ import ExcelJS from 'exceljs';
 import PptxGenJS from 'pptxgenjs';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fetchSafeRasterImage, searchWebImages } from './webSearch.ts';
+import { fetchSafeRasterImage, isAbstractReportSection, searchWebImages } from './webSearch.ts';
 
 const LUNA_LOGO_PATH = path.resolve(process.cwd(), 'public/assets/aistudio/image_dd082bb5.png');
 
@@ -27,6 +30,7 @@ export interface DocumentSection {
   heading: string;
   body: string;
   bullets?: string[];
+  imageQuery?: string;
   table?: {
     headers: string[];
     rows: string[][];
@@ -38,8 +42,9 @@ export interface DocumentSection {
     unit?: string;
   };
   image?: {
-    imageUrl: string;
+    imageUrl?: string;
     thumbnailUrl?: string;
+    dataUrl?: string;
     caption?: string;
     sourceUrl?: string;
   };
@@ -52,6 +57,7 @@ export interface DocumentSpec {
   language?: string;
   docType?: string;
   executiveSummary?: string;
+  hideLunaBranding?: boolean;
   sections: DocumentSection[];
   sources?: Array<{ title: string; uri: string }>;
 }
@@ -87,6 +93,8 @@ export interface SlideSpec {
     values: number[];
   };
   visualNote?: string;
+  imageDataUrl?: string;
+  imageCaption?: string;
   speakerNotes?: string;
 }
 
@@ -112,64 +120,179 @@ const FONT_ARABIC_BOLD = '/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf
 
 interface ResolvedSectionImage {
   buffer: Buffer;
+  kind: 'jpg' | 'png';
+  width: number;
+  height: number;
   caption: string;
 }
 
-async function resolvePdfSectionImages(spec: DocumentSpec): Promise<Map<number, ResolvedSectionImage>> {
+function detectBufferImageKind(buf: Buffer): 'jpg' | 'png' | null {
+  if (buf.length < 100 || buf.length > 3_500_000) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpg';
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'png';
+  return null;
+}
+
+function getImageDimensions(buf: Buffer, kind: 'jpg' | 'png'): { width: number; height: number } {
+  try {
+    if (kind === 'png' && buf.length >= 24) {
+      const width = buf.readUInt32BE(16);
+      const height = buf.readUInt32BE(20);
+      if (width > 0 && height > 0) return { width, height };
+    } else if (kind === 'jpg' && buf.length > 4) {
+      let offset = 2;
+      while (offset + 8 < buf.length) {
+        if (buf[offset] !== 0xff) {
+          offset++;
+          continue;
+        }
+        const marker = buf[offset + 1];
+        if (marker === 0xd8 || marker === 0xd9) {
+          offset += 2;
+          continue;
+        }
+        const segLen = buf.readUInt16BE(offset + 2);
+        if (
+          marker >= 0xc0 &&
+          marker <= 0xcf &&
+          marker !== 0xc4 &&
+          marker !== 0xc8 &&
+          marker !== 0xcc &&
+          offset + 9 <= buf.length
+        ) {
+          const height = buf.readUInt16BE(offset + 5);
+          const width = buf.readUInt16BE(offset + 7);
+          if (width > 0 && height > 0) return { width, height };
+        }
+        if (segLen < 2) break;
+        offset += 2 + segLen;
+      }
+    }
+  } catch {
+    // Fallback below
+  }
+  return { width: 800, height: 500 };
+}
+
+function parseImageDataUrl(dataUrl?: string): { buffer: Buffer; kind: 'jpg' | 'png' } | null {
+  if (!dataUrl || typeof dataUrl !== 'string') return null;
+  const match = dataUrl.match(/^data:image\/(png|jpe?g);base64,([A-Za-z0-9+/=\s]+)$/i);
+  if (!match) return null;
+  try {
+    const buffer = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    const kind = detectBufferImageKind(buffer);
+    if (!kind) return null;
+    return { buffer, kind };
+  } catch {
+    return null;
+  }
+}
+
+function sanitizeCaption(raw: string, fallback: string): string {
+  const cleaned = (raw || '')
+    .replace(/\bhttps?:\/\/\S+/gi, '')
+    .replace(/[_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (cleaned || fallback).slice(0, 88);
+}
+
+async function resolveSectionImages(spec: DocumentSpec): Promise<Map<number, ResolvedSectionImage>> {
   const imageMap = new Map<number, ResolvedSectionImage>();
   const sections = Array.isArray(spec.sections) ? spec.sections : [];
   if (sections.length === 0) return imageMap;
 
-  const candidates: Array<{
+  const isSourceHeading = (h?: string) =>
+    /sources|references|citations|bibliography|المصادر|المراجع/i.test(h || '');
+
+  const remoteCandidates: Array<{
     sectionIndex: number;
     imageUrl: string;
     thumbnailUrl?: string;
     caption: string;
   }> = [];
 
+  // First honor any user-uploaded dataUrl images immediately
   sections.forEach((sec, idx) => {
-    if (
-      sec.image?.imageUrl &&
-      !/sources|references|citations|المصادر|المراجع/i.test(sec.heading || '')
-    ) {
-      candidates.push({
+    if (!sec || isSourceHeading(sec.heading)) return;
+    const uploaded = parseImageDataUrl(sec.image?.dataUrl);
+    if (uploaded) {
+      const dims = getImageDimensions(uploaded.buffer, uploaded.kind);
+      imageMap.set(idx, {
+        buffer: uploaded.buffer,
+        kind: uploaded.kind,
+        width: dims.width,
+        height: dims.height,
+        caption: sanitizeCaption(sec.image?.caption || '', sec.heading || spec.title),
+      });
+      return;
+    }
+    if (sec.image?.imageUrl) {
+      remoteCandidates.push({
         sectionIndex: idx,
         imageUrl: sec.image.imageUrl,
         thumbnailUrl: sec.image.thumbnailUrl,
-        caption: sec.image.caption || sec.heading || spec.title,
+        caption: sanitizeCaption(sec.image.caption || '', sec.heading || spec.title),
       });
     }
   });
 
-  // Auto-discover compact web images when sections don't already specify images
-  if (candidates.length === 0 && spec.title) {
-    const webImgs = await searchWebImages(spec.title, 6).catch(() => []);
-    const targetIndices = sections
+  // Auto-discover strictly topic-relevant photos only when no images were provided yet
+  if (imageMap.size === 0 && remoteCandidates.length === 0 && spec.title) {
+    const targetSections = sections
       .map((s, idx) => ({ s, idx }))
-      .filter(({ s }) => !/sources|references|citations|المصادر|المراجع/i.test(s.heading || ''))
-      .map(({ idx }) => idx)
-      .slice(0, 3);
+      .filter(({ s }) => {
+        if (!s || isSourceHeading(s.heading) || isAbstractReportSection(s.heading)) return false;
+        if (typeof s.imageQuery === 'string' && s.imageQuery.trim() === '') return false;
+        return true;
+      })
+      .slice(0, 4);
 
-    targetIndices.forEach((secIdx, pos) => {
-      const img = webImgs[pos];
-      if (img) {
-        candidates.push({
-          sectionIndex: secIdx,
-          imageUrl: img.imageUrl,
-          thumbnailUrl: img.thumbnailUrl,
-          caption: img.title || sections[secIdx]?.heading || spec.title,
+    const usedUrls = new Set<string>();
+    const perSectionQueries = await Promise.allSettled(
+      targetSections.map(async ({ s, idx }) => {
+        const explicitQuery = (s.imageQuery || '').trim();
+        const q = explicitQuery || `${spec.title} ${s.heading || ''}`.trim();
+        const found = await searchWebImages(q, 5, spec.title).catch(() => []);
+        return { idx, s, found };
+      }),
+    );
+
+    for (const res of perSectionQueries) {
+      if (res.status !== 'fulfilled') continue;
+      const { idx, s, found } = res.value;
+      // Strict mode: never fall back to unrelated pool images if no match passed topic relevance
+      const pick = found.find((item) => !usedUrls.has(item.imageUrl.toLowerCase()));
+      if (pick) {
+        usedUrls.add(pick.imageUrl.toLowerCase());
+        remoteCandidates.push({
+          sectionIndex: idx,
+          imageUrl: pick.imageUrl,
+          thumbnailUrl: pick.thumbnailUrl,
+          caption: sanitizeCaption(pick.title, s.heading || spec.title),
         });
       }
-    });
+    }
   }
 
-  const limited = candidates.slice(0, 3);
-  if (limited.length === 0) return imageMap;
+  const limitedRemote = remoteCandidates.slice(0, 4);
+  if (limitedRemote.length === 0) return imageMap;
 
   const settled = await Promise.allSettled(
-    limited.map(async (item) => {
+    limitedRemote.map(async (item) => {
       const buffer = await fetchSafeRasterImage(item.imageUrl, item.thumbnailUrl);
-      return buffer ? { sectionIndex: item.sectionIndex, buffer, caption: item.caption } : null;
+      if (!buffer) return null;
+      const kind = detectBufferImageKind(buffer);
+      if (!kind) return null;
+      const dims = getImageDimensions(buffer, kind);
+      return {
+        sectionIndex: item.sectionIndex,
+        buffer,
+        kind,
+        width: dims.width,
+        height: dims.height,
+        caption: item.caption,
+      };
     }),
   );
 
@@ -177,6 +300,9 @@ async function resolvePdfSectionImages(spec: DocumentSpec): Promise<Map<number, 
     if (res.status === 'fulfilled' && res.value) {
       imageMap.set(res.value.sectionIndex, {
         buffer: res.value.buffer,
+        kind: res.value.kind,
+        width: res.value.width,
+        height: res.value.height,
         caption: res.value.caption,
       });
     }
@@ -185,20 +311,36 @@ async function resolvePdfSectionImages(spec: DocumentSpec): Promise<Map<number, 
   return imageMap;
 }
 
+function fitSize(
+  srcW: number,
+  srcH: number,
+  maxW: number,
+  maxH: number,
+): { width: number; height: number } {
+  const safeW = Math.max(1, srcW);
+  const safeH = Math.max(1, srcH);
+  const scale = Math.min(maxW / safeW, maxH / safeH);
+  return {
+    width: Math.max(24, Math.round(safeW * scale)),
+    height: Math.max(24, Math.round(safeH * scale)),
+  };
+}
+
 export async function generatePdfBuffer(spec: DocumentSpec): Promise<Buffer> {
-  const sectionImages = await resolvePdfSectionImages(spec).catch(
+  const sectionImages = await resolveSectionImages(spec).catch(
     () => new Map<number, ResolvedSectionImage>(),
   );
+  const hideBrand = Boolean(spec.hideLunaBranding);
 
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({
       size: 'A4',
-      margin: 54,
+      margin: 52,
       bufferPages: true,
       info: {
-        Title: spec.title,
-        Author: spec.author || 'LUNA AI',
-        Creator: 'LUNA AI Document Studio',
+        Title: spec.title || 'Document',
+        Author: hideBrand ? spec.author || '' : spec.author || 'LUNA AI',
+        Creator: hideBrand ? spec.author || 'Document' : 'LUNA AI Document Studio',
       },
     });
 
@@ -222,265 +364,442 @@ export async function generatePdfBuffer(spec: DocumentSpec): Promise<Buffer> {
           : 'Helvetica-Bold';
 
     const align: 'right' | 'left' = isArabicDoc ? 'right' : 'left';
-    const accent = '#8057DC';
-    const ink = '#17151F';
-    const muted = '#777386';
-    const border = '#E4E1EE';
+    const marginX = 52;
+    const contentW = doc.page.width - marginX * 2;
 
-    // Cover / Top Brand Banner
-    doc.rect(0, 0, doc.page.width, 130).fill('#07111F');
-    if (fs.existsSync(LUNA_LOGO_PATH)) {
-      try {
-        doc.save();
-        doc.roundedRect(54, 30, 70, 70, 8).clip();
-        doc.image(LUNA_LOGO_PATH, 54, 30, { width: 70, height: 70 });
-        doc.restore();
-        doc.font(boldFont).fontSize(12).fillColor('#F7F6FA').text('LUNA AI', 138, 46);
-        doc.font(regularFont).fontSize(9).fillColor('#94A3B8').text('Intelligence Without Limits', 138, 62);
-      } catch {
-        doc.restore();
-        doc.font(boldFont).fontSize(12).fillColor('#F7F6FA').text('LUNA AI', 54, 42);
-        doc.font(regularFont).fontSize(9).fillColor('#94A3B8').text('Intelligence Without Limits', 54, 58);
+    // Gemini / ChatGPT editorial slate-blue palette
+    const primary = '#2563EB';
+    const navy = '#1E3A8A';
+    const ink = '#0F172A';
+    const bodyText = '#334155';
+    const muted = '#64748B';
+    const border = '#E2E8F0';
+    const softSurface = '#F8FAFC';
+    const softBlue = '#EFF6FF';
+    const chartPalette = ['#2563EB', '#3B82F6', '#60A5FA', '#1D4ED8', '#0EA5E9', '#6366F1'];
+
+    // Crisp editorial top accent strip (no bulky dark banner)
+    doc.rect(0, 0, doc.page.width, 5).fill(primary);
+
+    // Optional clean LUNA wordmark row (completely omitted when hideLunaBranding === true)
+    if (!hideBrand) {
+      let drewLogo = false;
+      if (fs.existsSync(LUNA_LOGO_PATH)) {
+        try {
+          doc.save();
+          doc.roundedRect(marginX, 26, 20, 20, 5).clip();
+          doc.image(LUNA_LOGO_PATH, marginX, 26, { width: 20, height: 20 });
+          doc.restore();
+          drewLogo = true;
+        } catch {
+          doc.restore();
+        }
       }
+      const brandX = drewLogo ? marginX + 26 : marginX;
+      doc.font(boldFont).fontSize(9.5).fillColor(navy).text('LUNA AI', brandX, 31, {
+        lineBreak: false,
+      });
+      doc.y = 66;
     } else {
-      doc.save();
-      doc.translate(54, 34);
-      doc.circle(22, 22, 16).fill(accent);
-      doc.circle(27, 19, 13).fill('#07111F');
-      doc.lineWidth(3).strokeColor('#F7F6FA').moveTo(19, 14).lineTo(19, 28).lineTo(29, 28).stroke();
-      doc.restore();
-      doc.font(boldFont).fontSize(12).fillColor('#F7F6FA').text('LUNA AI', 102, 42);
-      doc.font(regularFont).fontSize(9).fillColor('#92909F').text('Intelligence Without Limits', 102, 58);
+      doc.y = 48;
     }
 
-    doc.y = 160;
-    doc.font(boldFont).fontSize(24).fillColor(ink).text(spec.title, { align });
+    // Category Eyebrow
+    const eyebrow = (spec.docType || (isArabicDoc ? 'تقرير' : 'REPORT')).toUpperCase();
+    doc.font(boldFont).fontSize(8.5).fillColor(primary).text(eyebrow, marginX, doc.y, {
+      width: contentW,
+      align,
+      characterSpacing: isArabicDoc ? 0 : 1.1,
+    });
+    doc.moveDown(0.35);
+
+    // Title
+    doc.font(boldFont).fontSize(25).fillColor(ink).text(spec.title || 'Document', {
+      align,
+      width: contentW,
+      lineGap: 3,
+    });
+
     if (spec.subtitle) {
-      doc.moveDown(0.4);
-      doc.font(regularFont).fontSize(13).fillColor(muted).text(spec.subtitle, { align });
-    }
-    doc.moveDown(0.5);
-    doc
-      .font(regularFont)
-      .fontSize(9.5)
-      .fillColor(muted)
-      .text(`${spec.docType || 'Report'} · Generated by LUNA AI · ${new Date().toISOString().slice(0, 10)}`, { align });
-
-    doc.moveDown(1);
-    doc.moveTo(54, doc.y).lineTo(doc.page.width - 54, doc.y).strokeColor(border).lineWidth(1).stroke();
-    doc.moveDown(1);
-
-    if (spec.executiveSummary) {
-      doc.font(boldFont).fontSize(12).fillColor(accent).text(isArabicDoc ? 'الملخص التنفيذي' : 'Executive Summary', { align });
       doc.moveDown(0.35);
-      doc.font(regularFont).fontSize(10.5).fillColor(ink).text(spec.executiveSummary, { align, lineGap: 4 });
-      doc.moveDown(1);
+      doc.font(regularFont).fontSize(12.5).fillColor(bodyText).text(spec.subtitle, {
+        align,
+        width: contentW,
+        lineGap: 3,
+      });
+    }
+
+    // Meta line (author/date without LUNA branding if hidden)
+    const todayStr = new Date().toLocaleDateString('en-US', {
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+    const metaParts = [spec.docType || (isArabicDoc ? 'تقرير احترافي' : 'Editorial Report')];
+    if (spec.author && (!hideBrand || !/luna/i.test(spec.author))) {
+      metaParts.push(spec.author);
+    } else if (!hideBrand) {
+      metaParts.push('Generated by LUNA AI');
+    }
+    metaParts.push(todayStr);
+
+    doc.moveDown(0.5);
+    doc.font(regularFont).fontSize(9).fillColor(muted).text(metaParts.join('  ·  '), {
+      align,
+      width: contentW,
+    });
+
+    doc.moveDown(0.8);
+    doc
+      .moveTo(marginX, doc.y)
+      .lineTo(doc.page.width - marginX, doc.y)
+      .strokeColor(border)
+      .lineWidth(1)
+      .stroke();
+    doc.moveDown(1);
+
+    // Executive Summary Callout Card
+    if (spec.executiveSummary) {
+      const summaryTitle = isArabicDoc ? 'الملخص التنفيذي' : 'Executive Summary';
+      doc.font(regularFont).fontSize(10.2);
+      const textH = doc.heightOfString(spec.executiveSummary, {
+        width: contentW - 32,
+        lineGap: 4,
+      });
+      const cardH = Math.max(66, textH + 42);
+      const cardY = doc.y;
+      doc.save();
+      doc.roundedRect(marginX, cardY, contentW, cardH, 6).fillAndStroke(softBlue, '#DBEAFE');
+      const barX = isArabicDoc ? marginX + contentW - 4 : marginX;
+      doc.roundedRect(barX, cardY, 4, cardH, 2).fill(primary);
+      doc.font(boldFont).fontSize(10.5).fillColor(navy).text(summaryTitle, marginX + 16, cardY + 12, {
+        width: contentW - 32,
+        align,
+      });
+      doc
+        .font(regularFont)
+        .fontSize(10.2)
+        .fillColor(ink)
+        .text(spec.executiveSummary, marginX + 16, cardY + 30, {
+          width: contentW - 32,
+          align,
+          lineGap: 4,
+        });
+      doc.restore();
+      doc.y = cardY + cardH + 20;
     }
 
     // Table of Contents
     if (spec.sections.length > 1) {
-      doc.font(boldFont).fontSize(12).fillColor(ink).text(isArabicDoc ? 'جدول المحتويات' : 'Table of Contents', { align });
+      if (doc.y > doc.page.height - 150) doc.addPage();
+      doc
+        .font(boldFont)
+        .fontSize(11)
+        .fillColor(ink)
+        .text(isArabicDoc ? 'المحتويات' : 'Contents', marginX, doc.y, {
+          width: contentW,
+          align,
+        });
       doc.moveDown(0.35);
       spec.sections.forEach((sec, idx) => {
+        if (doc.y > doc.page.height - 64) doc.addPage();
         doc
           .font(regularFont)
-          .fontSize(10)
-          .fillColor(muted)
-          .text(`${String(idx + 1).padStart(2, '0')}.  ${sec.heading}`, { align });
+          .fontSize(9.6)
+          .fillColor(bodyText)
+          .text(`${String(idx + 1).padStart(2, '0')}   ${sec.heading || 'Section'}`, marginX, doc.y, {
+            width: contentW,
+            align,
+          });
+        doc.moveDown(0.22);
       });
-      doc.moveDown(1.2);
+      doc.moveDown(0.6);
+      doc
+        .moveTo(marginX, doc.y)
+        .lineTo(doc.page.width - marginX, doc.y)
+        .strokeColor(border)
+        .lineWidth(0.75)
+        .stroke();
+      doc.moveDown(1);
     }
 
     // Sections
     for (let i = 0; i < spec.sections.length; i++) {
       const sec = spec.sections[i];
-      if (doc.y > doc.page.height - 150) {
-        doc.addPage();
-      }
+      if (doc.y > doc.page.height - 150) doc.addPage();
 
-      doc.font(boldFont).fontSize(14).fillColor(ink).text(`${i + 1}. ${sec.heading || 'Section'}`, { align });
-      doc.moveDown(0.4);
-      doc.font(regularFont).fontSize(10.5).fillColor(ink).text(sec.body || '', { align, lineGap: 4 });
+      // Section eyebrow number + crisp heading
+      const headingText = sec.heading || 'Section';
+      doc.font(boldFont).fontSize(8).fillColor(primary).text(
+        isArabicDoc ? `القسم ${String(i + 1).padStart(2, '0')}` : `SECTION ${String(i + 1).padStart(2, '0')}`,
+        marginX,
+        doc.y,
+        { width: contentW, align, characterSpacing: isArabicDoc ? 0 : 0.9 },
+      );
+      doc.moveDown(0.15);
+      doc.font(boldFont).fontSize(14.5).fillColor(ink).text(headingText, marginX, doc.y, {
+        width: contentW,
+        align,
+      });
+      doc.moveDown(0.2);
+      doc
+        .moveTo(isArabicDoc ? doc.page.width - marginX - 36 : marginX, doc.y)
+        .lineTo(isArabicDoc ? doc.page.width - marginX : marginX + 36, doc.y)
+        .strokeColor(primary)
+        .lineWidth(1.5)
+        .stroke();
       doc.moveDown(0.5);
+
+      if (sec.body) {
+        doc.font(regularFont).fontSize(10.3).fillColor(bodyText).text(sec.body, marginX, doc.y, {
+          width: contentW,
+          align,
+          lineGap: 4.5,
+        });
+        doc.moveDown(0.55);
+      }
 
       if (sec.bullets && sec.bullets.length > 0) {
         for (const bullet of sec.bullets) {
-          if (doc.y > doc.page.height - 85) doc.addPage();
+          if (doc.y > doc.page.height - 80) doc.addPage();
           doc
             .font(regularFont)
-            .fontSize(10)
+            .fontSize(9.9)
             .fillColor(ink)
-            .text(`•  ${bullet}`, { align, indent: 12, lineGap: 3 });
+            .text(`•  ${bullet}`, marginX + (isArabicDoc ? 0 : 8), doc.y, {
+              width: contentW - 8,
+              align,
+              lineGap: 3.5,
+            });
+          doc.moveDown(0.25);
         }
-        doc.moveDown(0.5);
+        doc.moveDown(0.35);
       }
 
+      // Editorial Real Image Frame (aspect-ratio-safe, clean caption, no source URLs)
       const secImg = sectionImages.get(i);
       if (secImg) {
-        const boxW = 216;
-        const boxH = 128;
-        if (doc.y > doc.page.height - (boxH + 72)) {
+        const fitted = fitSize(secImg.width, secImg.height, contentW - 12, 224);
+        const frameH = fitted.height + 28;
+        if (doc.y > doc.page.height - (frameH + 56)) {
           doc.addPage();
         }
-        const boxX = isArabicDoc ? doc.page.width - 54 - boxW : 54;
-        const boxY = doc.y + 4;
+        const frameY = doc.y + 4;
         try {
           doc.save();
-          doc.roundedRect(boxX, boxY, boxW, boxH, 6).fillAndStroke('#FAF9FC', border);
-          doc.image(secImg.buffer, boxX + 6, boxY + 6, {
-            fit: [boxW - 12, boxH - 26],
-            align: 'center',
-            valign: 'center',
+          doc.roundedRect(marginX, frameY, contentW, frameH, 8).fillAndStroke(softSurface, border);
+          const imgX = marginX + (contentW - fitted.width) / 2;
+          const imgY = frameY + 6;
+          doc.save();
+          doc.roundedRect(imgX, imgY, fitted.width, fitted.height, 5).clip();
+          doc.image(secImg.buffer, imgX, imgY, {
+            width: fitted.width,
+            height: fitted.height,
           });
+          doc.restore();
           doc
             .font(regularFont)
-            .fontSize(7.5)
+            .fontSize(8.2)
             .fillColor(muted)
-            .text(secImg.caption.slice(0, 62), boxX + 8, boxY + boxH - 16, {
-              width: boxW - 16,
+            .text(secImg.caption, marginX + 12, frameY + fitted.height + 11, {
+              width: contentW - 24,
               align: 'center',
               ellipsis: true,
               lineBreak: false,
             });
           doc.restore();
-          doc.y = boxY + boxH + 10;
+          doc.y = frameY + frameH + 14;
         } catch {
           doc.restore();
         }
       }
 
+      // Modern Zebra-Striped Table
       if (sec.table && sec.table.headers?.length > 0 && sec.table.rows?.length > 0) {
-        if (doc.y > doc.page.height - 160) doc.addPage();
+        if (doc.y > doc.page.height - 150) doc.addPage();
         const colCount = sec.table.headers.length;
-        const tableWidth = doc.page.width - 108;
-        const colWidth = tableWidth / colCount;
-        const startX = 54;
+        const colWidth = contentW / colCount;
         let currentY = doc.y + 4;
 
         // Header row
-        doc.rect(startX, currentY, tableWidth, 24).fill('#F1EFF6');
+        doc.roundedRect(marginX, currentY, contentW, 25, 4).fill(softBlue);
+        doc
+          .moveTo(marginX, currentY + 25)
+          .lineTo(marginX + contentW, currentY + 25)
+          .strokeColor(primary)
+          .lineWidth(1)
+          .stroke();
         sec.table.headers.forEach((header, ci) => {
           doc
             .font(boldFont)
-            .fontSize(9)
-            .fillColor(ink)
-            .text(String(header).slice(0, 40), startX + ci * colWidth + 6, currentY + 7, {
-              width: colWidth - 12,
+            .fontSize(8.8)
+            .fillColor(navy)
+            .text(String(header).slice(0, 40), marginX + ci * colWidth + 8, currentY + 7.5, {
+              width: colWidth - 16,
+              align,
               ellipsis: true,
+              lineBreak: false,
             });
         });
-        currentY += 24;
+        currentY += 25;
 
-        for (const row of sec.table.rows.slice(0, 20)) {
-          if (currentY > doc.page.height - 75) {
+        const rows = sec.table.rows.slice(0, 24);
+        rows.forEach((row, ri) => {
+          if (currentY > doc.page.height - 72) {
             doc.addPage();
             currentY = 54;
           }
-          doc.rect(startX, currentY, tableWidth, 22).strokeColor(border).lineWidth(0.5).stroke();
+          if (ri % 2 === 1) {
+            doc.rect(marginX, currentY, contentW, 23).fill(softSurface);
+          }
+          doc
+            .moveTo(marginX, currentY + 23)
+            .lineTo(marginX + contentW, currentY + 23)
+            .strokeColor(border)
+            .lineWidth(0.5)
+            .stroke();
           row.slice(0, colCount).forEach((cell, ci) => {
             doc
               .font(regularFont)
-              .fontSize(8.8)
-              .fillColor(ink)
-              .text(String(cell ?? '').slice(0, 60), startX + ci * colWidth + 6, currentY + 6, {
-                width: colWidth - 12,
+              .fontSize(8.7)
+              .fillColor(bodyText)
+              .text(String(cell ?? '').slice(0, 62), marginX + ci * colWidth + 8, currentY + 7, {
+                width: colWidth - 16,
+                align,
                 ellipsis: true,
+                lineBreak: false,
               });
           });
-          currentY += 22;
-        }
-        doc.y = currentY + 12;
+          currentY += 23;
+        });
+        doc.y = currentY + 14;
       }
 
+      // Clean Vector Bar Chart with Subtle Gridlines
       if (sec.chart && sec.chart.labels?.length > 0 && sec.chart.values?.length > 0) {
-        if (doc.y > doc.page.height - 180) doc.addPage();
-        const chartX = 54;
-        const chartY = doc.y + 6;
-        const chartW = doc.page.width - 108;
-        const chartH = 120;
-        doc.font(boldFont).fontSize(10).fillColor(ink).text(sec.chart.title, chartX, chartY);
-        const plotTop = chartY + 18;
-        const plotH = chartH - 34;
-        const maxVal = Math.max(...sec.chart.values, 1);
+        const chartCardH = 148;
+        if (doc.y > doc.page.height - (chartCardH + 40)) doc.addPage();
+        const cardY = doc.y + 6;
+        doc.roundedRect(marginX, cardY, contentW, chartCardH, 8).fillAndStroke(softSurface, border);
+
+        doc
+          .font(boldFont)
+          .fontSize(10)
+          .fillColor(ink)
+          .text(
+            sec.chart.unit ? `${sec.chart.title} (${sec.chart.unit})` : sec.chart.title,
+            marginX + 14,
+            cardY + 12,
+            { width: contentW - 28, align },
+          );
+
+        const plotX = marginX + 18;
+        const plotW = contentW - 36;
+        const plotTop = cardY + 34;
+        const plotH = 82;
+        const maxVal = Math.max(...sec.chart.values.map((v) => Math.max(0, Number(v) || 0)), 1);
+
+        // Subtle horizontal gridlines
+        for (let g = 0; g <= 3; g++) {
+          const gy = plotTop + (plotH * g) / 3;
+          doc
+            .moveTo(plotX, gy)
+            .lineTo(plotX + plotW, gy)
+            .strokeColor(border)
+            .lineWidth(0.5)
+            .stroke();
+        }
+
         const count = Math.min(sec.chart.labels.length, sec.chart.values.length, 8);
-        const slotW = chartW / count;
-        const barW = Math.min(36, slotW * 0.55);
+        const slotW = plotW / count;
+        const barW = Math.min(38, slotW * 0.56);
 
         for (let bi = 0; bi < count; bi++) {
-          const val = Number(sec.chart.values[bi]) || 0;
+          const val = Math.max(0, Number(sec.chart.values[bi]) || 0);
           const barH = Math.max(4, (val / maxVal) * plotH);
-          const bx = chartX + bi * slotW + (slotW - barW) / 2;
+          const bx = plotX + bi * slotW + (slotW - barW) / 2;
           const by = plotTop + plotH - barH;
-          doc.rect(bx, by, barW, barH).fill(bi % 2 === 0 ? accent : '#B8A0FF');
-          doc.font(regularFont).fontSize(7.5).fillColor(ink).text(String(val), bx - 6, by - 11, {
-            width: barW + 12,
+          doc.roundedRect(bx, by, barW, barH, 3).fill(chartPalette[bi % chartPalette.length]);
+          doc.font(boldFont).fontSize(7.5).fillColor(ink).text(String(val), bx - 8, by - 11, {
+            width: barW + 16,
             align: 'center',
+            lineBreak: false,
           });
           doc
             .font(regularFont)
             .fontSize(7.5)
             .fillColor(muted)
-            .text(String(sec.chart.labels[bi]).slice(0, 12), chartX + bi * slotW + 2, plotTop + plotH + 4, {
+            .text(String(sec.chart.labels[bi]).slice(0, 14), plotX + bi * slotW + 2, plotTop + plotH + 6, {
               width: slotW - 4,
               align: 'center',
+              ellipsis: true,
+              lineBreak: false,
             });
         }
-        doc.y = plotTop + plotH + 26;
+        doc.y = cardY + chartCardH + 16;
       }
 
-      doc.moveDown(0.7);
+      doc.moveDown(0.75);
     }
 
-    // Headers & Footers with page numbering on every page + Page 1 "Made by LUNA" bottom bar
+    // Minimal Editorial Headers & Footers (no LUNA branding when hideLunaBranding === true)
     const range = doc.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       doc.switchToPage(i);
       const savedBottomMargin = doc.page.margins.bottom;
       doc.page.margins.bottom = 0;
 
-      if (i === 0) {
-        const barH = 34;
-        const barY = doc.page.height - barH;
-        doc.rect(0, barY, doc.page.width, barH).fill('#09090D');
-        doc.rect(0, barY, doc.page.width, 2.5).fill(accent);
-        doc
-          .font(boldFont)
-          .fontSize(8.5)
-          .fillColor('#FFFFFF')
-          .text('Made by LUNA', 54, barY + 13, {
-            width: 240,
-            align: 'left',
-            lineBreak: false,
-          });
-        doc
-          .font(regularFont)
-          .fontSize(8)
-          .fillColor('#B8A0FF')
-          .text(`Page 1 of ${range.count}`, 54, barY + 13, {
-            width: doc.page.width - 108,
-            align: 'right',
-            lineBreak: false,
-          });
-      } else {
+      if (i > 0) {
+        doc.rect(0, 0, doc.page.width, 3).fill(primary);
+        const runningHeader = hideBrand
+          ? (spec.title || '').slice(0, 68)
+          : `LUNA AI  ·  ${(spec.title || '').slice(0, 58)}`;
         doc
           .font(regularFont)
           .fontSize(8)
           .fillColor(muted)
-          .text(`LUNA AI  ·  ${spec.title.slice(0, 60)}`, 54, 24, {
-            width: doc.page.width - 108,
-            align: 'left',
+          .text(runningHeader, marginX, 20, {
+            width: contentW,
+            align: isArabicDoc ? 'right' : 'left',
             lineBreak: false,
           });
         doc
+          .moveTo(marginX, 34)
+          .lineTo(doc.page.width - marginX, 34)
+          .strokeColor(border)
+          .lineWidth(0.5)
+          .stroke();
+      }
+
+      const footerY = doc.page.height - 34;
+      doc
+        .moveTo(marginX, footerY - 6)
+        .lineTo(doc.page.width - marginX, footerY - 6)
+        .strokeColor(border)
+        .lineWidth(0.5)
+        .stroke();
+
+      if (!hideBrand) {
+        doc
           .font(regularFont)
-          .fontSize(8)
+          .fontSize(7.8)
           .fillColor(muted)
-          .text(`Page ${i + 1} of ${range.count}`, 54, doc.page.height - 34, {
-            width: doc.page.width - 108,
-            align: 'right',
+          .text('LUNA AI', marginX, footerY, {
+            width: contentW / 2,
+            align: 'left',
             lineBreak: false,
           });
       }
+
+      doc
+        .font(regularFont)
+        .fontSize(8)
+        .fillColor(muted)
+        .text(`Page ${i + 1} of ${range.count}`, marginX, footerY, {
+          width: contentW,
+          align: 'right',
+          lineBreak: false,
+        });
 
       doc.page.margins.bottom = savedBottomMargin;
     }
@@ -490,104 +809,264 @@ export async function generatePdfBuffer(spec: DocumentSpec): Promise<Buffer> {
 }
 
 export async function generateDocxBuffer(spec: DocumentSpec): Promise<Buffer> {
+  const sectionImages = await resolveSectionImages(spec).catch(
+    () => new Map<number, ResolvedSectionImage>(),
+  );
+  const hideBrand = Boolean(spec.hideLunaBranding);
   const isRtl = spec.language === 'ar' || hasArabic(spec.title + (spec.executiveSummary || ''));
   const align = isRtl ? AlignmentType.RIGHT : AlignmentType.LEFT;
 
-  const children: Array<Paragraph | Table> = [
-    new Paragraph({
-      alignment: align,
-      bidirectional: isRtl,
-      spacing: { after: 160 },
-      children: [
-        new TextRun({ text: 'LUNA AI', bold: true, color: '8057DC', size: 22 }),
-        new TextRun({ text: '  ·  Intelligence Without Limits', color: '777386', size: 20 }),
-      ],
-    }),
+  const primary = '2563EB';
+  const navy = '1E3A8A';
+  const ink = '0F172A';
+  const bodyColor = '334155';
+  const muted = '64748B';
+  const borderColor = 'CBD5E1';
+  const lightBorder = 'E2E8F0';
+  const softSurface = 'F8FAFC';
+  const softBlue = 'EFF6FF';
+
+  const children: Array<Paragraph | Table> = [];
+
+  if (!hideBrand) {
+    children.push(
+      new Paragraph({
+        alignment: align,
+        bidirectional: isRtl,
+        spacing: { after: 80 },
+        children: [
+          new TextRun({ text: 'LUNA AI', bold: true, color: primary, size: 19 }),
+          new TextRun({ text: `  ·  ${(spec.docType || 'REPORT').toUpperCase()}`, color: muted, size: 17 }),
+        ],
+      }),
+    );
+  } else {
+    children.push(
+      new Paragraph({
+        alignment: align,
+        bidirectional: isRtl,
+        spacing: { after: 80 },
+        children: [
+          new TextRun({
+            text: (spec.docType || (isRtl ? 'تقرير' : 'REPORT')).toUpperCase(),
+            bold: true,
+            color: primary,
+            size: 18,
+          }),
+        ],
+      }),
+    );
+  }
+
+  children.push(
     new Paragraph({
       heading: HeadingLevel.TITLE,
       alignment: align,
       bidirectional: isRtl,
-      spacing: { after: 140 },
-      children: [new TextRun({ text: spec.title, bold: true, size: 48, color: '17151F' })],
+      spacing: { after: 100 },
+      children: [new TextRun({ text: spec.title || 'Document', bold: true, size: 46, color: ink })],
     }),
-  ];
+  );
 
   if (spec.subtitle) {
     children.push(
       new Paragraph({
         alignment: align,
         bidirectional: isRtl,
-        spacing: { after: 220 },
-        children: [new TextRun({ text: spec.subtitle, size: 24, color: '777386' })],
+        spacing: { after: 100 },
+        children: [new TextRun({ text: spec.subtitle, size: 23, color: bodyColor })],
       }),
     );
   }
 
+  const todayStr = new Date().toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'long',
+    day: 'numeric',
+  });
+  const metaParts = [spec.docType || (isRtl ? 'تقرير' : 'Report')];
+  if (spec.author && (!hideBrand || !/luna/i.test(spec.author))) {
+    metaParts.push(spec.author);
+  } else if (!hideBrand) {
+    metaParts.push('Generated by LUNA AI');
+  }
+  metaParts.push(todayStr);
+
+  children.push(
+    new Paragraph({
+      alignment: align,
+      bidirectional: isRtl,
+      spacing: { after: 240 },
+      border: {
+        bottom: { style: BorderStyle.SINGLE, size: 6, color: lightBorder, space: 10 },
+      },
+      children: [new TextRun({ text: metaParts.join('  ·  '), size: 18, color: muted })],
+    }),
+  );
+
+  // Executive Summary Callout Card
   if (spec.executiveSummary) {
     children.push(
-      new Paragraph({
-        heading: HeadingLevel.HEADING_1,
-        alignment: align,
-        bidirectional: isRtl,
-        spacing: { before: 240, after: 120 },
-        children: [new TextRun({ text: isRtl ? 'الملخص التنفيذي' : 'Executive Summary', bold: true, color: '8057DC' })],
+      new Table({
+        width: { size: 100, type: WidthType.PERCENTAGE },
+        rows: [
+          new TableRow({
+            children: [
+              new TableCell({
+                shading: { type: ShadingType.CLEAR, color: 'auto', fill: softBlue },
+                margins: { top: 180, bottom: 180, left: 220, right: 220 },
+                borders: {
+                  top: { style: BorderStyle.SINGLE, size: 4, color: 'DBEAFE' },
+                  bottom: { style: BorderStyle.SINGLE, size: 4, color: 'DBEAFE' },
+                  left: {
+                    style: BorderStyle.SINGLE,
+                    size: isRtl ? 4 : 24,
+                    color: isRtl ? 'DBEAFE' : primary,
+                  },
+                  right: {
+                    style: BorderStyle.SINGLE,
+                    size: isRtl ? 24 : 4,
+                    color: isRtl ? primary : 'DBEAFE',
+                  },
+                },
+                children: [
+                  new Paragraph({
+                    alignment: align,
+                    bidirectional: isRtl,
+                    spacing: { after: 80 },
+                    children: [
+                      new TextRun({
+                        text: isRtl ? 'الملخص التنفيذي' : 'Executive Summary',
+                        bold: true,
+                        color: navy,
+                        size: 22,
+                      }),
+                    ],
+                  }),
+                  new Paragraph({
+                    alignment: align,
+                    bidirectional: isRtl,
+                    spacing: { line: 300 },
+                    children: [new TextRun({ text: spec.executiveSummary, size: 21, color: ink })],
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ],
       }),
-      new Paragraph({
-        alignment: align,
-        bidirectional: isRtl,
-        spacing: { after: 200 },
-        children: [new TextRun({ text: spec.executiveSummary, size: 22 })],
-      }),
+      new Paragraph({ spacing: { after: 200 } }),
     );
   }
 
-  spec.sections.forEach((sec, idx) => {
+  // Sections
+  (spec.sections || []).forEach((sec, idx) => {
     if (idx > 0 && idx % 3 === 0) {
       children.push(new Paragraph({ children: [new PageBreak()] }));
     }
 
     children.push(
       new Paragraph({
+        alignment: align,
+        bidirectional: isRtl,
+        spacing: { before: 240, after: 40 },
+        children: [
+          new TextRun({
+            text: isRtl
+              ? `القسم ${String(idx + 1).padStart(2, '0')}`
+              : `SECTION ${String(idx + 1).padStart(2, '0')}`,
+            bold: true,
+            size: 16,
+            color: primary,
+          }),
+        ],
+      }),
+      new Paragraph({
         heading: HeadingLevel.HEADING_1,
         alignment: align,
         bidirectional: isRtl,
-        spacing: { before: 280, after: 120 },
-        children: [new TextRun({ text: `${idx + 1}. ${sec.heading || 'Section'}`, bold: true, color: '17151F' })],
+        spacing: { after: 120 },
+        border: {
+          bottom: { style: BorderStyle.SINGLE, size: 6, color: lightBorder, space: 4 },
+        },
+        children: [new TextRun({ text: sec.heading || 'Section', bold: true, size: 28, color: ink })],
       }),
       new Paragraph({
         alignment: align,
         bidirectional: isRtl,
-        spacing: { after: 140 },
-        children: [new TextRun({ text: sec.body || '', size: 22 })],
+        spacing: { after: 140, line: 310 },
+        children: [new TextRun({ text: sec.body || '', size: 21, color: bodyColor })],
       }),
     );
 
-    if (sec.bullets) {
+    if (sec.bullets && sec.bullets.length > 0) {
       for (const bullet of sec.bullets) {
         children.push(
           new Paragraph({
             alignment: align,
             bidirectional: isRtl,
             bullet: { level: 0 },
-            spacing: { after: 80 },
-            children: [new TextRun({ text: bullet, size: 21 })],
+            spacing: { after: 70, line: 280 },
+            children: [new TextRun({ text: bullet, size: 20.5, color: ink })],
           }),
         );
       }
+      children.push(new Paragraph({ spacing: { after: 80 } }));
     }
 
-    if (sec.table && sec.table.headers?.length > 0) {
+    // Real embedded image inside Word (.docx) preserving true aspect ratio
+    const secImg = sectionImages.get(idx);
+    if (secImg) {
+      const dims = fitSize(secImg.width, secImg.height, 520, 300);
+      children.push(
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { before: 120, after: 60 },
+          children: [
+            new ImageRun({
+              type: secImg.kind,
+              data: secImg.buffer,
+              transformation: {
+                width: dims.width,
+                height: dims.height,
+              },
+            }),
+          ],
+        }),
+        new Paragraph({
+          alignment: AlignmentType.CENTER,
+          spacing: { after: 180 },
+          children: [
+            new TextRun({
+              text: secImg.caption,
+              italics: true,
+              size: 17,
+              color: muted,
+            }),
+          ],
+        }),
+      );
+    }
+
+    if (sec.table && sec.table.headers?.length > 0 && sec.table.rows?.length > 0) {
       const headerRow = new TableRow({
         tableHeader: true,
         children: sec.table.headers.map(
           (h) =>
             new TableCell({
-              shading: { fill: 'F1EFF6' },
+              shading: { type: ShadingType.CLEAR, color: 'auto', fill: softBlue },
+              margins: { top: 100, bottom: 100, left: 130, right: 130 },
+              borders: {
+                top: { style: BorderStyle.SINGLE, size: 4, color: borderColor },
+                bottom: { style: BorderStyle.SINGLE, size: 12, color: primary },
+                left: { style: BorderStyle.SINGLE, size: 4, color: lightBorder },
+                right: { style: BorderStyle.SINGLE, size: 4, color: lightBorder },
+              },
               children: [
                 new Paragraph({
                   alignment: align,
                   bidirectional: isRtl,
-                  children: [new TextRun({ text: h, bold: true, size: 20, color: '17151F' })],
+                  children: [new TextRun({ text: String(h), bold: true, size: 19, color: navy })],
                 }),
               ],
             }),
@@ -595,16 +1074,27 @@ export async function generateDocxBuffer(spec: DocumentSpec): Promise<Buffer> {
       });
 
       const bodyRows = sec.table.rows.map(
-        (row) =>
+        (row, ri) =>
           new TableRow({
             children: sec.table!.headers.map(
               (_, ci) =>
                 new TableCell({
+                  shading:
+                    ri % 2 === 1
+                      ? { type: ShadingType.CLEAR, color: 'auto', fill: softSurface }
+                      : undefined,
+                  margins: { top: 85, bottom: 85, left: 130, right: 130 },
+                  borders: {
+                    top: { style: BorderStyle.SINGLE, size: 4, color: lightBorder },
+                    bottom: { style: BorderStyle.SINGLE, size: 4, color: lightBorder },
+                    left: { style: BorderStyle.SINGLE, size: 4, color: lightBorder },
+                    right: { style: BorderStyle.SINGLE, size: 4, color: lightBorder },
+                  },
                   children: [
                     new Paragraph({
                       alignment: align,
                       bidirectional: isRtl,
-                      children: [new TextRun({ text: String(row[ci] ?? ''), size: 20 })],
+                      children: [new TextRun({ text: String(row[ci] ?? ''), size: 19, color: bodyColor })],
                     }),
                   ],
                 }),
@@ -617,22 +1107,29 @@ export async function generateDocxBuffer(spec: DocumentSpec): Promise<Buffer> {
           width: { size: 100, type: WidthType.PERCENTAGE },
           rows: [headerRow, ...bodyRows],
         }),
+        new Paragraph({ spacing: { after: 180 } }),
       );
-      children.push(new Paragraph({ spacing: { after: 160 } }));
     }
   });
 
+  const headerText = hideBrand
+    ? (spec.title || '').slice(0, 68)
+    : `LUNA AI  ·  ${(spec.title || '').slice(0, 58)}`;
+
   const document = new Document({
-    creator: spec.author || 'LUNA AI',
-    title: spec.title,
+    creator: hideBrand ? spec.author || '' : spec.author || 'LUNA AI',
+    title: spec.title || 'Document',
     sections: [
       {
         headers: {
           default: new Header({
             children: [
               new Paragraph({
-                alignment: AlignmentType.RIGHT,
-                children: [new TextRun({ text: `LUNA AI · ${spec.title}`, size: 16, color: '777386' })],
+                alignment: isRtl ? AlignmentType.LEFT : AlignmentType.RIGHT,
+                border: {
+                  bottom: { style: BorderStyle.SINGLE, size: 4, color: lightBorder, space: 4 },
+                },
+                children: [new TextRun({ text: headerText, size: 16, color: muted })],
               }),
             ],
           }),
@@ -642,11 +1139,17 @@ export async function generateDocxBuffer(spec: DocumentSpec): Promise<Buffer> {
             children: [
               new Paragraph({
                 alignment: AlignmentType.RIGHT,
+                border: {
+                  top: { style: BorderStyle.SINGLE, size: 4, color: lightBorder, space: 4 },
+                },
                 children: [
-                  new TextRun({ text: 'Page ', size: 16, color: '777386' }),
-                  new TextRun({ children: [PageNumber.CURRENT], size: 16, color: '777386' }),
-                  new TextRun({ text: ' of ', size: 16, color: '777386' }),
-                  new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 16, color: '777386' }),
+                  ...(!hideBrand
+                    ? [new TextRun({ text: 'LUNA AI   ·   ', size: 15, color: muted })]
+                    : []),
+                  new TextRun({ text: 'Page ', size: 16, color: muted }),
+                  new TextRun({ children: [PageNumber.CURRENT], size: 16, color: muted }),
+                  new TextRun({ text: ' of ', size: 16, color: muted }),
+                  new TextRun({ children: [PageNumber.TOTAL_PAGES], size: 16, color: muted }),
                 ],
               }),
             ],
@@ -780,8 +1283,22 @@ export async function generatePptxBuffer(deck: PresentationSpec): Promise<Buffer
       fill: { color: palette.accent },
     });
 
+    const pptxImageData =
+      s.imageDataUrl && /^data:image\/(png|jpe?g|webp);base64,/i.test(s.imageDataUrl)
+        ? s.imageDataUrl.replace(/^data:/i, '')
+        : null;
+
     if (isCover) {
-      if (fs.existsSync(LUNA_LOGO_PATH)) {
+      if (pptxImageData) {
+        slide.addImage({
+          data: pptxImageData,
+          x: 8.1,
+          y: 1.4,
+          w: 4.45,
+          h: 4.45,
+          sizing: { type: 'cover', w: 4.45, h: 4.45 },
+        });
+      } else if (fs.existsSync(LUNA_LOGO_PATH)) {
         slide.addImage({
           path: LUNA_LOGO_PATH,
           x: 11.2,
@@ -1086,11 +1603,12 @@ export async function generatePptxBuffer(deck: PresentationSpec): Promise<Buffer
           });
         });
       } else {
-        // Default structured card + bullets
+        // Default structured card + bullets (with right-side image frame when imageDataUrl is provided)
+        const cardW = pptxImageData ? 6.85 : 11.8;
         slide.addShape(pptx.ShapeType.roundRect, {
           x: 0.75,
           y: 1.75,
-          w: 11.8,
+          w: cardW,
           h: 4.85,
           fill: { color: palette.surface },
           line: { color: palette.accent, width: 0.5, transparency: 80 },
@@ -1100,7 +1618,7 @@ export async function generatePptxBuffer(deck: PresentationSpec): Promise<Buffer
           {
             x: 1.1,
             y: 2.1,
-            w: 11.1,
+            w: cardW - 0.7,
             h: 4.2,
             fontSize: 16,
             color: bodyColor,
@@ -1109,6 +1627,24 @@ export async function generatePptxBuffer(deck: PresentationSpec): Promise<Buffer
             rtlMode: isRtl,
           },
         );
+        if (pptxImageData) {
+          slide.addShape(pptx.ShapeType.roundRect, {
+            x: 7.9,
+            y: 1.75,
+            w: 4.65,
+            h: 4.85,
+            fill: { color: palette.surface },
+            line: { color: palette.accent, width: 0.75, transparency: 70 },
+          });
+          slide.addImage({
+            data: pptxImageData,
+            x: 8.05,
+            y: 1.9,
+            w: 4.35,
+            h: 4.55,
+            sizing: { type: 'cover', w: 4.35, h: 4.55 },
+          });
+        }
       }
 
       // Slide footer

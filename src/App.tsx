@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, sendEmailVerification, type User } from 'firebase/auth';
-import { ArrowLeft, Download, Menu } from 'lucide-react';
+import { ArrowLeft, Download, Film, Menu, Moon, Sparkles, Sun } from 'lucide-react';
 import {
   auth,
   createConversationRecord,
@@ -66,20 +66,16 @@ const DocumentStudio = lazy(() =>
 const PresentationStudio = lazy(() =>
   import('./components/PresentationStudio').then((m) => ({ default: m.PresentationStudio })),
 );
-const ImageStudio = lazy(() =>
-  import('./components/ImageStudio').then((m) => ({ default: m.ImageStudio })),
-);
 const FileAnalysisWorkspace = lazy(() =>
   import('./components/FileAnalysisWorkspace').then((m) => ({ default: m.FileAnalysisWorkspace })),
 );
 const PromoStudio = lazy(() =>
   import('./components/PromoStudio').then((m) => ({ default: m.PromoStudio })),
 );
-const AdminDashboard = lazy(() =>
-  import('./components/AdminDashboard').then((m) => ({ default: m.AdminDashboard })),
+const PythonCompilerWorkspace = lazy(() =>
+  import('./components/PythonCompilerWorkspace').then((m) => ({ default: m.PythonCompilerWorkspace })),
 );
 
-const ADMIN_EMAIL = 'nity.sama@gmail.com';
 const GUEST_CONVS_STORAGE_KEY = 'luna_guest_conversations_v1';
 const GUEST_MSGS_STORAGE_KEY = 'luna_guest_messages_v1';
 
@@ -155,7 +151,7 @@ export default function App() {
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
 
   const [preferences, setPreferences] = useState<UserPreferences>(() => {
-    const savedTheme = (localStorage.getItem('luna_theme') as ThemeMode) || 'system';
+    const savedTheme = (localStorage.getItem('luna_theme') as ThemeMode) || 'dark';
     const savedLang = (localStorage.getItem('luna_language') as LanguageCode) || 'en';
     return { ...DEFAULT_PREFERENCES, theme: savedTheme, language: savedLang };
   });
@@ -208,11 +204,6 @@ export default function App() {
   } | null>(null);
 
   const isVerifiedCloud = Boolean(firebaseUser && firebaseUser.emailVerified);
-  const isAdmin = Boolean(
-    firebaseUser &&
-      firebaseUser.emailVerified &&
-      firebaseUser.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase(),
-  );
 
   // Apply theme to <html>
   useEffect(() => {
@@ -519,13 +510,23 @@ export default function App() {
           } catch {
             continue;
           }
-          if (payload.type === 'chunk') {
+          if (payload.type === 'meta' && payload.model) {
+            finalModel = payload.model;
+            setStreamingDraft((prev) =>
+              prev && prev.message.id === assistantMsgId
+                ? {
+                    ...prev,
+                    message: { ...prev.message, model: finalModel },
+                  }
+                : prev,
+            );
+          } else if (payload.type === 'chunk') {
             accumulatedText += payload.text || '';
             if (rafId === null) {
               rafId = window.requestAnimationFrame(flushStreamingDraft);
             }
           } else if (payload.type === 'done') {
-            finalModel = payload.model || model;
+            finalModel = payload.model || finalModel || model;
             finalCitations = payload.citations || [];
           } else if (payload.type === 'error') {
             throw new Error(payload.error || 'AI error.');
@@ -641,7 +642,7 @@ export default function App() {
       });
 
       const sourceNote =
-        generatedFile.sources && generatedFile.sources.length > 0
+        format !== 'pdf' && generatedFile.sources && generatedFile.sources.length > 0
           ? ` Researched across ${generatedFile.sources.length} live web sources (embedded in the file).`
           : '';
 
@@ -672,8 +673,9 @@ export default function App() {
 
     const finalAssistantMsg: ChatMessage = {
       ...placeholderAssistant,
+      model: generatedFile?.modelUsed || model,
       content: finalText,
-      citations: generatedFile?.sources,
+      citations: format === 'pdf' ? [] : generatedFile?.sources,
       generatedFile,
     };
 
@@ -923,13 +925,12 @@ export default function App() {
     research: labels.deepResearch,
     planning: labels.planningMode,
     coding: labels.codingAgent,
+    python: labels.pythonCompiler,
     websites: labels.websiteBuilder,
     documents: labels.documentStudio,
     presentations: labels.presentationStudio,
-    images: labels.imageStudio,
     files: labels.fileAnalysis,
     promo: labels.promoStudio,
-    admin: labels.adminDashboard,
   };
 
   const headerTitle =
@@ -938,7 +939,7 @@ export default function App() {
   const isHomeScreen = mode === 'chat' && activeMessages.length === 0;
 
   return (
-    <div className="h-screen w-full overflow-hidden flex bg-[#FFFFFF] dark:bg-[#121215] text-[#14131A] dark:text-[#F2F2F6]">
+    <div className="h-screen w-full overflow-hidden flex bg-[#FFFFFF] dark:bg-[#07080D] text-[#1A1D26] dark:text-[#F1F3F5]">
       <Sidebar
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
@@ -1004,29 +1005,26 @@ export default function App() {
         theme={preferences.theme}
         onToggleTheme={cycleTheme}
         user={userProfile}
-        isAdmin={isAdmin}
         onOpenAuth={() => setAuthModalOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
         onSignOut={logoutUser}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 h-full">
-        {/* Whisper-quiet Top Bar (mobile drawer & sign-in on Home Screen, clean title/export in Chat, back link in Tools) */}
+      <div className="relative flex-1 flex flex-col min-w-0 h-full">
+        {/* Top Bar: floating transparent pill actions on Home Screen matching reference, subtle border in chats & tools */}
         <header
-          className={`h-12 shrink-0 px-3 sm:px-5 flex items-center justify-between gap-3 ${
+          className={`h-14 shrink-0 px-3 sm:px-5 flex items-center justify-between gap-3 z-20 ${
             isHomeScreen
-              ? userProfile
-                ? 'lg:hidden'
-                : 'bg-transparent'
-              : 'border-b border-[#E6E5EE]/70 dark:border-[#22222B] bg-[#FFFFFF]/90 dark:bg-[#121215]/90 backdrop-blur-md'
+              ? 'absolute inset-x-0 top-0 bg-transparent pointer-events-none'
+              : 'border-b border-[#DDE3EE]/80 dark:border-white/[0.08] bg-[#FFFFFF]/90 dark:bg-[#0C0E14]/90 backdrop-blur-md'
           }`}
         >
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 pointer-events-auto">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open menu"
-              className="lg:hidden p-2 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:bg-[#F1F0F6] dark:hover:bg-[#18181D] transition-colors duration-150"
+              className="lg:hidden p-2 rounded-full text-[#5A6375] dark:text-[#C5C8CE] hover:bg-black/5 dark:hover:bg-white/10 transition-colors duration-150"
             >
               <Menu className="w-4 h-4" />
             </button>
@@ -1055,7 +1053,7 @@ export default function App() {
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 pointer-events-auto">
             {mode === 'chat' && activeMessages.length > 0 && (
               <div className="relative shrink-0" ref={exportMenuRef}>
                 <button
@@ -1064,20 +1062,20 @@ export default function App() {
                   aria-expanded={exportMenuOpen}
                   aria-label="Export conversation"
                   title="Export conversation"
-                  className="p-2 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#18181D] transition-colors duration-150"
+                  className="p-2 rounded-full text-[#5A6375] dark:text-[#C5C8CE] hover:text-[#1A1D26] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors duration-150"
                 >
                   <Download className="w-4 h-4" />
                 </button>
 
                 {exportMenuOpen && (
-                  <div className="absolute end-0 top-full mt-1.5 w-44 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] shadow-xl p-1 z-30 space-y-0.5">
+                  <div className="absolute end-0 top-full mt-1.5 w-44 rounded-xl border border-[#DDE3EE] dark:border-white/[0.08] bg-white dark:bg-[#1E1F22] shadow-xl p-1 z-30 space-y-0.5">
                     <button
                       type="button"
                       onClick={() => {
                         setExportMenuOpen(false);
                         handleExportConversation('md');
                       }}
-                      className="w-full text-start px-3 py-1.5 rounded-lg text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C]"
+                      className="w-full text-start px-3 py-1.5 rounded-lg text-xs font-medium text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.06]"
                     >
                       Export Markdown (.md)
                     </button>
@@ -1087,7 +1085,7 @@ export default function App() {
                         setExportMenuOpen(false);
                         handleExportConversation('json');
                       }}
-                      className="w-full text-start px-3 py-1.5 rounded-lg text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#23232C]"
+                      className="w-full text-start px-3 py-1.5 rounded-lg text-xs font-medium text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.06]"
                     >
                       Export JSON (.json)
                     </button>
@@ -1096,11 +1094,56 @@ export default function App() {
               </div>
             )}
 
-            {!userProfile && (
+            {isHomeScreen && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setMode('promo')}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#F1F3F5] hover:bg-[#E4E7EC] dark:bg-[#1B1D22] dark:hover:bg-[#252830] border border-[#DDE3EE] dark:border-white/[0.06] text-[13px] font-medium text-[#1A1D26] dark:text-[#F1F3F5] transition-colors whitespace-nowrap"
+                >
+                  <Film className="w-3.5 h-3.5 text-[#5A6375] dark:text-[#D1D5DB]" />
+                  <span>Ad Studio</span>
+                </button>
+                {userProfile ? (
+                  <button
+                    type="button"
+                    onClick={() => setMode('presentations')}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#3B5CE6] hover:bg-[#496BF0] text-white text-[13px] font-medium transition-colors whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Presentations</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setAuthModalOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#3B5CE6] hover:bg-[#496BF0] text-white text-[13px] font-medium transition-colors whitespace-nowrap"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>{labels.signIn}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={cycleTheme}
+                  title="Switch theme"
+                  aria-label="Switch theme"
+                  className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-dashed border-[#9AA0A6]/45 dark:border-white/25 text-[#5A6375] dark:text-[#D1D5DB] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                >
+                  {preferences.theme === 'light' ? (
+                    <Moon className="w-3.5 h-3.5" />
+                  ) : (
+                    <Sun className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              </>
+            )}
+
+            {!isHomeScreen && !userProfile && (
               <button
                 type="button"
                 onClick={() => setAuthModalOpen(true)}
-                className="px-3.5 py-1.5 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] hover:border-[#7C52DC]/60 dark:hover:border-[#9670F5]/60 text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] transition-colors duration-150 whitespace-nowrap"
+                className="px-3.5 py-1.5 rounded-full bg-[#3B5CE6] hover:bg-[#496BF0] text-white text-xs font-medium transition-colors duration-150 whitespace-nowrap"
               >
                 {labels.signIn}
               </button>
@@ -1223,16 +1266,14 @@ export default function App() {
                 initialDeck={studioDeckHandoff}
               />
             )}
-            {mode === 'images' && (
-              <ImageStudio
-                uid={firebaseUser?.uid || null}
-                emailVerified={Boolean(firebaseUser?.emailVerified)}
-                artifacts={artifacts}
+            {mode === 'files' && <FileAnalysisWorkspace language={preferences.language} />}
+            {mode === 'promo' && (
+              <PromoStudio
+                language={preferences.language}
+                userEmail={firebaseUser?.email || null}
               />
             )}
-            {mode === 'files' && <FileAnalysisWorkspace language={preferences.language} />}
-            {mode === 'promo' && <PromoStudio language={preferences.language} />}
-            {mode === 'admin' && isAdmin && <AdminDashboard />}
+            {mode === 'python' && <PythonCompilerWorkspace language={preferences.language} />}
           </Suspense>
         </main>
       </div>

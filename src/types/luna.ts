@@ -3,13 +3,12 @@ export type WorkspaceMode =
   | 'research'
   | 'planning'
   | 'coding'
+  | 'python'
   | 'websites'
   | 'documents'
   | 'presentations'
-  | 'images'
   | 'files'
-  | 'promo'
-  | 'admin';
+  | 'promo';
 
 export type ThemeMode = 'dark' | 'light' | 'system';
 
@@ -24,6 +23,7 @@ export interface GeneratedChatFile {
   sizeBytes: number;
   summary: string;
   sources?: Citation[];
+  modelUsed?: string;
   documentSpec?: DocumentSpec;
   presentationSpec?: PresentationSpec;
   googlePresentationId?: string;
@@ -83,7 +83,7 @@ export interface Conversation {
   id: string;
   userId: string;
   title: string;
-  mode: Exclude<WorkspaceMode, 'admin'>;
+  mode: WorkspaceMode;
   model: string;
   language: string;
   pinned: boolean;
@@ -160,6 +160,7 @@ export interface DocumentSection {
   heading: string;
   body: string;
   bullets?: string[];
+  imageQuery?: string;
   table?: {
     headers: string[];
     rows: string[][];
@@ -171,8 +172,9 @@ export interface DocumentSection {
     unit?: string;
   };
   image?: {
-    imageUrl: string;
+    imageUrl?: string;
     thumbnailUrl?: string;
+    dataUrl?: string;
     caption?: string;
     sourceUrl?: string;
   };
@@ -185,6 +187,7 @@ export interface DocumentSpec {
   language?: string;
   docType?: string;
   executiveSummary?: string;
+  hideLunaBranding?: boolean;
   sections: DocumentSection[];
   sources?: Citation[];
 }
@@ -217,6 +220,8 @@ export interface SlideSpec {
     values: number[];
   };
   visualNote?: string;
+  imageDataUrl?: string;
+  imageCaption?: string;
   speakerNotes?: string;
 }
 

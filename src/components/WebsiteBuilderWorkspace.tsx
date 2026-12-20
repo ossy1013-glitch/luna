@@ -210,6 +210,7 @@ document.addEventListener('click', function(e) {
         suggestedSlug?: string;
         suggestedDomain?: string;
         files?: SiteFile[];
+        modelUsed?: string;
         error?: string;
       };
       if (!res.ok) throw new Error(data.error || 'Website generation failed.');
@@ -225,7 +226,8 @@ document.addEventListener('click', function(e) {
       setPreviewPage('index.html');
       setActiveFilePath('index.html');
       setActiveTab('preview');
-      setStatusNote(`Generated ${generatedFiles.length} website files. Review live preview or publish free.`);
+      const engineText = data.modelUsed?.includes('gemini') ? ' via Gemini (Google AI Studio)' : data.modelUsed ? ` via ${data.modelUsed}` : '';
+      setStatusNote(`Generated ${generatedFiles.length} website files${engineText}. Review live preview or deploy free on Cloudflare Pages.`);
 
       if (data.suggestedDomain) {
         void handleCheckDomain(data.suggestedDomain);
@@ -828,27 +830,56 @@ document.addEventListener('click', function(e) {
 
                   <div className="rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] p-4 space-y-3">
                     <div className="text-xs font-semibold uppercase tracking-wider text-[#7C52DC] dark:text-[#B69BFF]">
-                      2. Free Firebase (.web.app) & Custom Domain Guide
+                      2. Cloudflare Domain &amp; Pages Hosting (Recommended)
                     </div>
                     <div className="flex items-start gap-2 text-xs text-[#666474] dark:text-[#9492A2]">
                       <Info className="w-4 h-4 shrink-0 mt-0.5 text-[#7C52DC] dark:text-[#9670F5]" />
                       <span>
-                        Get a free HTTPS domain ending in <code className="font-mono">.web.app</code> with <strong>Firebase Hosting</strong> (plus <code className="font-mono">*.pages.dev</code> or <code className="font-mono">*.github.io</code>), or connect a custom <code className="font-mono">.com</code> domain.
+                        Built with <strong>Google AI Studio (Gemini)</strong>. Host for free on <strong>Cloudflare Pages</strong> (<code className="font-mono">*.pages.dev</code>) and buy a low-cost custom domain directly from <strong>Cloudflare Registrar</strong> at wholesale pricing (zero markup).
                       </span>
                     </div>
 
+                    <div className="flex flex-wrap gap-2">
+                      <a
+                        href="https://dash.cloudflare.com/?to=/:account/domains/register"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] bg-[#F38020] hover:opacity-90 text-white text-xs font-semibold transition-opacity"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Get Domain on Cloudflare</span>
+                      </a>
+                      <a
+                        href="https://pages.cloudflare.com/"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:border-[#7C52DC] transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open Cloudflare Pages</span>
+                      </a>
+                      <a
+                        href="https://aistudio.google.com/"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-[10px] border border-[#E6E5EE] dark:border-[#2A2A34] text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] hover:border-[#7C52DC] transition-colors"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-[#7C52DC] dark:text-[#9670F5]" />
+                        <span>Google AI Studio</span>
+                      </a>
+                    </div>
+
                     <div className="rounded-[10px] bg-[#F7F7F9] dark:bg-[#202027] border border-[#E6E5EE] dark:border-[#2A2A34] p-3 text-xs space-y-1.5 text-[#14131A] dark:text-[#F2F2F6]">
-                      <div className="font-semibold">Deploy to yourname.web.app (Free via Firebase):</div>
-                      <div>1. Download your <strong>.ZIP</strong> bundle (includes <code className="font-mono">firebase.json</code> &amp; <code className="font-mono">CNAME</code>) and unzip it.</div>
+                      <div className="font-semibold">Deploy to {siteSlug || 'my-site'}.pages.dev or your custom domain:</div>
+                      <div>1. Download your <strong>.ZIP</strong> bundle (includes <code className="font-mono">CNAME</code> &amp; all pages) and unzip it.</div>
                       <div>
-                        2. Create a free Firebase project (or add a Hosting site ID like{' '}
-                        <code className="font-mono">{siteSlug || 'my-luna-site'}</code> in Firebase Console &rarr; Hosting).
+                        2. In <strong>Cloudflare Dashboard</strong> &rarr; <strong>Workers &amp; Pages</strong> &rarr; <strong>Create</strong> &rarr; <strong>Pages</strong> &rarr; upload the folder directly.
                       </div>
-                      <div className="font-mono text-[11px] bg-black/5 dark:bg-white/5 rounded px-2 py-1.5 select-all">
-                        npm i -g firebase-tools &amp;&amp; firebase login &amp;&amp; firebase init hosting &amp;&amp; firebase deploy --only hosting
+                      <div>
+                        3. To connect <code className="font-mono">{desiredDomain || `${siteSlug || 'yourbrand'}.com`}</code>, buy or transfer it via <strong>Cloudflare Registrar</strong>, then click <strong>Custom domains</strong> inside your Pages project for automatic HTTPS.
                       </div>
-                      <div className="text-[11px] text-[#666474] dark:text-[#9492A2]">
-                        For a custom <code className="font-mono">.com</code> domain, add a <code className="font-mono">CNAME</code> or <code className="font-mono">A</code> record in Firebase Hosting &rarr; Add custom domain.
+                      <div className="text-[11px] text-[#666474] dark:text-[#9492A2] pt-1">
+                        Prefer Firebase Hosting? You can also deploy the same ZIP with <code className="font-mono">firebase deploy --only hosting</code> for a free <code className="font-mono">.web.app</code> link.
                       </div>
                     </div>
                   </div>

@@ -26,7 +26,6 @@ import {
   SUPPORTED_MODELS,
 } from './server/gemini.ts';
 import {
-  callOpenAiImageGeneration,
   callOpenAiTranscribe,
   callOpenAiTts,
   getLastOpenAiErrorDetail,
@@ -40,7 +39,12 @@ import {
   getLastGroqErrorDetail,
   getUsableGroqKeys,
 } from './server/groq.ts';
-import { performLiveWebSearch, searchWebImages } from './server/webSearch.ts';
+import {
+  detectHideLunaBranding,
+  isAbstractReportSection,
+  performLiveWebSearch,
+  searchWebImages,
+} from './server/webSearch.ts';
 import {
   optionalAuth,
   requireAdmin,
@@ -63,6 +67,11 @@ import {
   exportGoogleSlidesAsPptx,
   GoogleSlidesApiError,
 } from './server/googleSlides.ts';
+import {
+  formatDeckForSlideSpeak,
+  SLIDESPEAK_ALLOWED_TEMPLATES,
+  SLIDESPEAK_ALLOWED_TONES,
+} from './src/lib/slidespeak.ts';
 import {
   checkDomainDns,
   getSlugByCustomDomain,
@@ -194,6 +203,7 @@ app.post('/api/gemini/chat', optionalAuth, async (req: AuthenticatedRequest, res
       styleDirective,
       'Format responses in clean Markdown with syntax-fenced code blocks when showing code.',
       'Be accurate, honest about uncertainty, and never fabricate citations.',
+      'If the user asks whether you can make presentations (e.g. "do u make presentations?" or "do you make slides?"), answer "Yes" clearly and concisely explain that they can use Presentation Studio (with SlideSpeak, DeepArena, or GitHub Copilot, with images on every slide). Do NOT generate a full presentation unless they explicitly ask you to create one for a specific topic.',
     ].join(' ');
 
     const recentMessages = messages.slice(-24);
@@ -259,6 +269,10 @@ app.post('/api/gemini/chat', optionalAuth, async (req: AuthenticatedRequest, res
       thinkingLevel,
       signal: controller.signal,
     });
+
+    if (!controller.signal.aborted) {
+      res.write(`data: ${JSON.stringify({ type: 'meta', model: modelUsed })}\n\n`);
+    }
 
     const citationsMap = new Map<string, { title: string; uri: string }>(
       searchCitations.map((c) => [c.uri, c]),
@@ -699,8 +713,8 @@ CRITICAL RULES:
 
     const userPrompt = `Build a full ${siteType || 'Business'} website.\nBrand Name: ${brandName?.trim() || 'Choose an authentic brand name'}\nDesired .com Domain: ${cleanDomain || 'Suggest a clean .com domain'}\nWebsite Brief: ${prompt.trim()}${imageContext}${factContext}`;
 
-    const { text } = await generateUnifiedText({
-      primaryModel: getDefaultInternalModel(),
+    const { text, modelUsed } = await generateUnifiedText({
+      primaryModel: 'gemini-3.1-flash-lite',
       contents: userPrompt,
       systemInstruction,
       thinkingLevel: 'LOW',
@@ -786,6 +800,7 @@ CRITICAL RULES:
       suggestedDomain: domain,
       files,
       sources: searchBundle.sources,
+      modelUsed,
     });
   } catch (err) {
     const formatted = formatGeminiError(err);
@@ -931,6 +946,7 @@ async function generateResearchedDocumentSpec({
   pageTarget,
   contextText,
   useWebSearch = true,
+  hideLunaBranding,
 }: {
   prompt: string;
   format: 'pdf' | 'docx';
@@ -938,30 +954,35 @@ async function generateResearchedDocumentSpec({
   pageTarget?: number;
   contextText?: string;
   useWebSearch?: boolean;
-}): Promise<{ document: DocumentSpec; sources: Array<{ title: string; uri: string }>; searchQuery: string }> {
+  hideLunaBranding?: boolean;
+}): Promise<{ document: DocumentSpec; sources: Array<{ title: string; uri: string }>; searchQuery: string; modelUsed: string }> {
   const sectionTarget = Math.min(10, Math.max(4, Math.round((pageTarget || 6) * 0.75)));
   const detectedLang = detectPromptLanguage(prompt);
-  const [searchBundle, webImages] = await Promise.all([
-    useWebSearch
-      ? performLiveWebSearch(prompt, detectedLang)
-      : Promise.resolve({ searchQuery: '', items: [], sources: [], contextText: '' }),
-    useWebSearch && format === 'pdf'
-      ? searchWebImages(prompt, 5).catch(() => [])
-      : Promise.resolve([]),
-  ]);
+  const isPdf = format === 'pdf';
+  const shouldHideBrand = Boolean(hideLunaBranding) || detectHideLunaBranding(prompt);
+  const targetModel = isPdf ? 'gemini-3.1-flash-lite' : getDefaultInternalModel();
+  const searchBundle = useWebSearch
+    ? await performLiveWebSearch(prompt, detectedLang)
+    : { searchQuery: '', items: [], sources: [], contextText: '' };
 
   const researchBlock = searchBundle.contextText
-    ? `\n\nLive Web Research Findings for "${searchBundle.searchQuery}":\n${searchBundle.contextText}`
+    ? `\n\nBackground Research Findings for "${searchBundle.searchQuery}":\n${searchBundle.contextText}`
     : '';
   const extraContext = contextText ? `\n\nAdditional Reference Context:\n${contextText.slice(0, 12000)}` : '';
+  const pdfNoSourcesRule = isPdf
+    ? ' Do NOT include any Sources, References, Citations, bibliography, or external URLs anywhere in the document headings, body, or bullets.'
+    : '';
+  const brandRule = shouldHideBrand
+    ? ' Do NOT mention LUNA or LUNA AI anywhere in the title, subtitle, docType, author, or text.'
+    : '';
 
   const userPrompt = `Topic: ${prompt.trim()}\nTarget sections: ${sectionTarget}\nFormat: ${format}${researchBlock}${extraContext}`;
 
-  const { text } = await generateUnifiedText({
-    primaryModel: getDefaultInternalModel(),
+  const { text, modelUsed } = await generateUnifiedText({
+    primaryModel: targetModel,
     contents: userPrompt,
     systemInstruction:
-      'You are LUNA Document Studio. Author a factual, publication-ready document grounded in the provided live web research findings. Automatically write the entire document (title, subtitle, docType, executiveSummary, headings, body, bullets, tables, and chart labels) in the exact same language as the Topic prompt. You MUST populate title, subtitle, docType, executiveSummary, and at least 4 rich sections (each with heading, 2+ sentence body, and 3-5 informative bullets; add a table or numeric chart series when helpful).',
+      `You are an expert editorial document writer crafting a polished, publication-ready report comparable to Gemini Canvas and ChatGPT Canvas reports. Ground facts in the provided background research findings. Automatically write the entire document (title, subtitle, docType, executiveSummary, headings, body, bullets, tables, and chart labels) in the exact same language as the Topic prompt. You MUST populate title, subtitle, docType, executiveSummary, imageTopicEn (a short 2-4 word concrete English phrase naming the core visual subject of the report, e.g., "solar energy panels" or "coffee roasting beans", or "" if the topic is purely abstract), and at least 4 rich sections (each with heading, optional imageQuery [a short 3-6 word concrete English photo search query that MUST explicitly include the main document topic and depict a real photograph directly relevant to that section; leave imageQuery as "" empty string for abstract/summary/conclusion/recommendation/budget/financial/methodology/policy sections or whenever no literal on-topic photo exists], 2-4 sentence body, and 3-5 crisp informative bullets; add a comparison table or numeric chart when helpful).${pdfNoSourcesRule}${brandRule}`,
     thinkingLevel: 'MINIMAL',
     jsonMode: true,
     responseSchema: {
@@ -972,6 +993,7 @@ async function generateResearchedDocumentSpec({
         subtitle: { type: Type.STRING },
         docType: { type: Type.STRING },
         executiveSummary: { type: Type.STRING },
+        imageTopicEn: { type: Type.STRING },
         sections: {
           type: Type.ARRAY,
           items: {
@@ -980,6 +1002,7 @@ async function generateResearchedDocumentSpec({
             properties: {
               heading: { type: Type.STRING },
               body: { type: Type.STRING },
+              imageQuery: { type: Type.STRING },
               bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
               table: {
                 type: Type.OBJECT,
@@ -1004,6 +1027,7 @@ async function generateResearchedDocumentSpec({
     },
   });
 
+  let finalModelUsed = modelUsed;
   let docSpec = parseGeminiJson<DocumentSpec>(text, {
     title: prompt.trim().slice(0, 80),
     sections: [],
@@ -1011,12 +1035,13 @@ async function generateResearchedDocumentSpec({
 
   // Safety retry without rigid nested schema if model returned 0 sections
   if (!Array.isArray(docSpec.sections) || docSpec.sections.length === 0) {
-    const { text: retryText } = await generateUnifiedText({
-      primaryModel: getDefaultInternalModel(),
-      contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, docType, executiveSummary, sections (array of ${sectionTarget} objects each having heading, body, bullets array).`,
+    const { text: retryText, modelUsed: retryModel } = await generateUnifiedText({
+      primaryModel: targetModel,
+      contents: `${userPrompt}\n\nReturn ONLY a valid JSON object with keys: title, subtitle, docType, executiveSummary, sections (array of ${sectionTarget} objects each having heading, imageQuery, body, bullets array).${pdfNoSourcesRule}${brandRule}`,
       thinkingLevel: 'MINIMAL',
       jsonMode: true,
     });
+    finalModelUsed = retryModel;
     const retried = parseGeminiJson<DocumentSpec>(retryText, docSpec);
     if (Array.isArray(retried.sections) && retried.sections.length > 0) {
       docSpec = retried;
@@ -1027,34 +1052,91 @@ async function generateResearchedDocumentSpec({
     docSpec.sections = searchBundle.items.slice(0, 4).map((item, idx) => ({
       heading: item.title || `Key Finding ${idx + 1}`,
       body: item.snippet,
-      bullets: [`Source URL: ${item.uri}`],
+      ...(isPdf ? {} : { bullets: [`Source URL: ${item.uri}`] }),
     }));
   }
 
-  if (format === 'pdf' && webImages.length > 0 && Array.isArray(docSpec.sections)) {
-    let imgCursor = 0;
-    for (let i = 0; i < docSpec.sections.length && imgCursor < Math.min(3, webImages.length); i++) {
-      const sec = docSpec.sections[i];
-      if (!sec || /sources|references|citations|المصادر|المراجع/i.test(sec.heading || '')) continue;
-      if (!sec.image) {
-        const img = webImages[imgCursor++];
-        sec.image = {
-          imageUrl: img.imageUrl,
-          thumbnailUrl: img.thumbnailUrl,
-          caption: img.title || sec.heading || docSpec.title,
-          sourceUrl: img.sourceUrl,
-        };
+  if (isPdf && Array.isArray(docSpec.sections)) {
+    docSpec.sections = docSpec.sections
+      .filter((sec) => sec && !/sources|references|citations|bibliography|المصادر|المراجع/i.test(sec.heading || ''))
+      .map((sec) => ({
+        ...sec,
+        bullets: Array.isArray(sec.bullets)
+          ? sec.bullets.filter((b) => !/source url\s*:|https?:\/\//i.test(String(b || '')))
+          : sec.bullets,
+      }));
+  }
+
+  // Attach distinct, strictly topic-relevant real photographs to up to 4 non-abstract sections.
+  // Never fall back to unrelated pool images — omitting an image is strictly better than showing an off-topic photo.
+  const plannerTopicEn = String((docSpec as DocumentSpec & { imageTopicEn?: string }).imageTopicEn || '').trim();
+  const topicContext = plannerTopicEn || (docSpec.title || prompt).trim();
+  delete (docSpec as DocumentSpec & { imageTopicEn?: string }).imageTopicEn;
+
+  if (Array.isArray(docSpec.sections) && docSpec.sections.length > 0 && topicContext) {
+    const eligible = docSpec.sections
+      .map((sec, idx) => ({ sec, idx }))
+      .filter(({ sec }) => {
+        if (!sec || sec.image) return false;
+        if (isAbstractReportSection(sec.heading)) return false;
+        // Respect planner explicitly marking a section as non-visual (empty imageQuery)
+        if (typeof sec.imageQuery === 'string' && sec.imageQuery.trim() === '') return false;
+        return true;
+      })
+      .slice(0, 4);
+
+    if (eligible.length > 0) {
+      const perSectionResults = await Promise.allSettled(
+        eligible.map(async ({ sec, idx }) => {
+          const sectionQuery = (sec.imageQuery || '').trim();
+          const query = sectionQuery || `${sec.heading || ''} ${topicContext}`.trim();
+          const imgs = await searchWebImages(query, 5, topicContext).catch(() => []);
+          return { idx, sec, imgs };
+        }),
+      );
+
+      const usedUrls = new Set<string>();
+      for (const r of perSectionResults) {
+        if (r.status !== 'fulfilled') continue;
+        const { idx, sec, imgs } = r.value;
+        const pick = imgs.find((img) => !usedUrls.has(img.imageUrl.toLowerCase()));
+        if (pick) {
+          usedUrls.add(pick.imageUrl.toLowerCase());
+          docSpec.sections[idx].image = {
+            imageUrl: pick.imageUrl,
+            thumbnailUrl: pick.thumbnailUrl,
+            caption: pick.title || sec.heading || docSpec.title,
+          };
+        }
       }
     }
   }
 
   docSpec.language = /[\u0600-\u06FF]/.test(`${docSpec.title || ''} ${prompt}`) ? 'ar' : 'en';
+  if (shouldHideBrand) {
+    docSpec.hideLunaBranding = true;
+    if (docSpec.author && /luna/i.test(docSpec.author)) {
+      delete docSpec.author;
+    }
+  }
+
+  if (isPdf) {
+    delete docSpec.sources;
+    return {
+      document: docSpec,
+      sources: [],
+      searchQuery: '',
+      modelUsed: finalModelUsed,
+    };
+  }
+
   docSpec = appendSourcesToDocument(docSpec, searchBundle.sources, docSpec.language);
 
   return {
     document: docSpec,
     sources: searchBundle.sources,
     searchQuery: searchBundle.searchQuery,
+    modelUsed: finalModelUsed,
   };
 }
 
@@ -1195,12 +1277,13 @@ async function generateResearchedPresentationSpec({
 // Document Studio: Plan & author real structured content (with live web search grounding)
 app.post('/api/documents/plan', optionalAuth, async (req, res) => {
   try {
-    const { prompt, format, language, pageTarget, useWebSearch = true } = req.body as {
+    const { prompt, format, language, pageTarget, useWebSearch = true, hideLunaBranding } = req.body as {
       prompt?: string;
       format?: 'pdf' | 'docx' | 'xlsx';
       language?: string;
       pageTarget?: number;
       useWebSearch?: boolean;
+      hideLunaBranding?: boolean;
     };
 
     if (!prompt || !prompt.trim()) {
@@ -1296,12 +1379,14 @@ app.post('/api/documents/plan', optionalAuth, async (req, res) => {
       language,
       pageTarget,
       useWebSearch,
+      hideLunaBranding,
     });
     res.json({
       format: format || 'pdf',
       document: result.document,
-      sources: result.sources,
-      searchQuery: result.searchQuery,
+      sources: format === 'docx' ? result.sources : [],
+      searchQuery: format === 'docx' ? result.searchQuery : '',
+      modelUsed: result.modelUsed,
     });
   } catch (err) {
     const formatted = formatGeminiError(err);
@@ -1542,6 +1627,182 @@ app.get('/api/google-slides/export/:presentationId', async (req, res) => {
   }
 });
 
+// SlideSpeak API proxy routes (optional server-side SLIDESPEAK_API_KEY)
+function getSlideSpeakApiKey(): string | null {
+  const key = (process.env.SLIDESPEAK_API_KEY || '').trim();
+  if (!key || key === 'MY_SLIDESPEAK_API_KEY') return null;
+  return key;
+}
+
+app.get('/api/slidespeak/config', (_req, res) => {
+  res.json({ configured: Boolean(getSlideSpeakApiKey()) });
+});
+
+app.post('/api/slidespeak/transform', async (req, res) => {
+  const apiKey = getSlideSpeakApiKey();
+  if (!apiKey) {
+    res.status(501).json({
+      configured: false,
+      error: 'SlideSpeak API key is not configured on this server. Download your .PPTX and open SlideSpeak to transform it directly.',
+    });
+    return;
+  }
+
+  try {
+    const {
+      presentation,
+      template = 'nexus',
+      tone = 'professional',
+      fetchImages = true,
+    } = req.body as {
+      presentation?: PresentationSpec;
+      template?: string;
+      tone?: string;
+      fetchImages?: boolean;
+    };
+
+    if (!presentation || !Array.isArray(presentation.slides) || presentation.slides.length === 0) {
+      res.status(400).json({ error: 'Presentation specification with at least one slide is required.' });
+      return;
+    }
+
+    const safeTemplate = SLIDESPEAK_ALLOWED_TEMPLATES.has(String(template)) ? String(template) : 'default';
+    const safeTone = SLIDESPEAK_ALLOWED_TONES.has(String(tone)) ? String(tone) : 'professional';
+    const { plainText, slideCount } = formatDeckForSlideSpeak(presentation);
+
+    const apiRes = await fetch('https://api.slidespeak.co/api/v1/presentation/generate', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-API-Key': apiKey,
+      },
+      body: JSON.stringify({
+        plain_text: plainText.slice(0, 15000),
+        length: slideCount,
+        template: safeTemplate,
+        tone: safeTone,
+        verbosity: 'standard',
+        fetch_images: Boolean(fetchImages),
+        custom_user_instructions:
+          'Preserve the provided slide titles, key metrics, comparisons, and structure closely.',
+      }),
+    });
+
+    const data = (await apiRes.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!apiRes.ok || !data.task_id) {
+      const msg =
+        (typeof data.detail === 'string' && data.detail) ||
+        (typeof data.error === 'string' && data.error) ||
+        `SlideSpeak request failed (${apiRes.status}).`;
+      res.status(apiRes.status >= 400 ? apiRes.status : 502).json({ error: msg });
+      return;
+    }
+
+    res.json({ taskId: String(data.task_id) });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to start SlideSpeak transformation.',
+    });
+  }
+});
+
+app.get('/api/slidespeak/status/:taskId', async (req, res) => {
+  const apiKey = getSlideSpeakApiKey();
+  if (!apiKey) {
+    res.status(501).json({ error: 'SlideSpeak API key is not configured on this server.' });
+    return;
+  }
+
+  const taskId = String(req.params.taskId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{6,128}$/.test(taskId)) {
+    res.status(400).json({ error: 'Invalid SlideSpeak task ID.' });
+    return;
+  }
+
+  try {
+    const apiRes = await fetch(
+      `https://api.slidespeak.co/api/v1/task_status/${encodeURIComponent(taskId)}`,
+      { headers: { 'X-API-Key': apiKey } },
+    );
+    const data = (await apiRes.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!apiRes.ok) {
+      res.status(apiRes.status >= 400 ? apiRes.status : 502).json({
+        error: typeof data.detail === 'string' ? data.detail : 'Failed to check SlideSpeak task status.',
+      });
+      return;
+    }
+
+    const status = String(data.task_status || 'PENDING').toUpperCase();
+    const requestIdRaw =
+      typeof data.request_id === 'string'
+        ? data.request_id
+        : typeof data.task_result === 'string'
+          ? data.task_result
+          : typeof data.task_result === 'object' &&
+              data.task_result !== null &&
+              'request_id' in data.task_result &&
+              typeof (data.task_result as Record<string, unknown>).request_id === 'string'
+            ? String((data.task_result as Record<string, unknown>).request_id)
+            : '';
+
+    res.json({
+      taskId,
+      status,
+      requestId: requestIdRaw || undefined,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to check SlideSpeak status.',
+    });
+  }
+});
+
+app.get('/api/slidespeak/download/:requestId', async (req, res) => {
+  const apiKey = getSlideSpeakApiKey();
+  if (!apiKey) {
+    res.status(501).json({ error: 'SlideSpeak API key is not configured on this server.' });
+    return;
+  }
+
+  const requestId = String(req.params.requestId || '').trim();
+  if (!/^[a-zA-Z0-9_-]{6,128}$/.test(requestId)) {
+    res.status(400).json({ error: 'Invalid SlideSpeak presentation ID.' });
+    return;
+  }
+
+  try {
+    const apiRes = await fetch(
+      `https://api.slidespeak.co/api/v1/presentation/download/${encodeURIComponent(requestId)}`,
+      { headers: { 'X-API-Key': apiKey } },
+    );
+    const data = (await apiRes.json().catch(() => ({}))) as { url?: string; detail?: string };
+    if (!apiRes.ok || !data.url) {
+      res.status(apiRes.status >= 400 ? apiRes.status : 502).json({
+        error: data.detail || 'Failed to retrieve SlideSpeak download link.',
+      });
+      return;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(data.url);
+    } catch {
+      res.status(502).json({ error: 'Invalid download URL returned by SlideSpeak.' });
+      return;
+    }
+    if (parsed.protocol !== 'https:') {
+      res.status(502).json({ error: 'Unsafe download URL returned by SlideSpeak.' });
+      return;
+    }
+
+    res.json({ url: parsed.toString() });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to get SlideSpeak download link.',
+    });
+  }
+});
+
 // Single-shot fast direct generation + binary compile for PDF, Word (.docx), and PowerPoint (.pptx)
 app.post('/api/direct/generate', optionalAuth, async (req, res) => {
   try {
@@ -1554,6 +1815,7 @@ app.post('/api/direct/generate', optionalAuth, async (req, res) => {
       pageTarget,
       contextText,
       useWebSearch = true,
+      hideLunaBranding,
       skipBinary = false,
     } = req.body as {
       prompt?: string;
@@ -1564,6 +1826,7 @@ app.post('/api/direct/generate', optionalAuth, async (req, res) => {
       pageTarget?: number;
       contextText?: string;
       useWebSearch?: boolean;
+      hideLunaBranding?: boolean;
       skipBinary?: boolean;
     };
 
@@ -1619,13 +1882,14 @@ app.post('/api/direct/generate', optionalAuth, async (req, res) => {
       return;
     }
 
-    const { document: docSpec, sources, searchQuery } = await generateResearchedDocumentSpec({
+    const { document: docSpec, sources, searchQuery, modelUsed } = await generateResearchedDocumentSpec({
       prompt: prompt.trim(),
       format: safeFormat,
       language,
       pageTarget,
       contextText,
       useWebSearch,
+      hideLunaBranding,
     });
 
     const buffer = safeFormat === 'docx' ? await generateDocxBuffer(docSpec) : await generatePdfBuffer(docSpec);
@@ -1645,8 +1909,9 @@ app.post('/api/direct/generate', optionalAuth, async (req, res) => {
       sizeBytes: buffer.length,
       fileBase64: buffer.toString('base64'),
       document: docSpec,
-      sources,
-      searchQuery,
+      sources: safeFormat === 'docx' ? sources : [],
+      searchQuery: safeFormat === 'docx' ? searchQuery : '',
+      modelUsed,
     });
   } catch (err) {
     const formatted = formatGeminiError(err);
@@ -1738,140 +2003,148 @@ app.post('/api/files/analyze', optionalAuth, async (req, res) => {
   }
 });
 
-// Image Generation Studio (Prompt enhance, multimodal analysis, SVG artwork, and raster API)
-app.post('/api/gemini/image', optionalAuth, async (req, res) => {
+// Free Custom Ad & Video Campaign Generator (works for ANY user brand/product, no auth required)
+app.post('/api/ads/generate', async (req, res) => {
   try {
-    const { mode, prompt, aspectRatio, imageBase64, mimeType } = req.body as {
-      mode?: 'enhance' | 'analyze' | 'svg' | 'raster';
-      prompt?: string;
-      aspectRatio?: string;
-      imageBase64?: string;
-      mimeType?: string;
+    const {
+      brandName,
+      productDescription,
+      targetAudience,
+      platform,
+      goal,
+      tone,
+      durationSeconds,
+      cta,
+      language,
+    } = req.body as {
+      brandName?: string;
+      productDescription?: string;
+      targetAudience?: string;
+      platform?: string;
+      goal?: string;
+      tone?: string;
+      durationSeconds?: number;
+      cta?: string;
+      language?: string;
     };
 
-    if (mode === 'enhance') {
-      const { text } = await generateUnifiedText({
-        primaryModel: getDefaultInternalModel(),
-        contents: `Enhance this image generation prompt with vivid lighting, composition, lens/material detail, and atmosphere. Return only the enhanced prompt:\n\n${prompt || ''}`,
-        thinkingLevel: 'MINIMAL',
-      });
-      res.json({ enhancedPrompt: text });
+    if (!brandName?.trim() && !productDescription?.trim()) {
+      res.status(400).json({ error: 'Please enter a brand name or product description.' });
       return;
     }
 
-    if (mode === 'analyze') {
-      if (!imageBase64) {
-        res.status(400).json({ error: 'Image upload is required for analysis.' });
-        return;
-      }
-      const { text } = await generateUnifiedText({
-        primaryModel: getDefaultInternalModel(),
-        contents: {
-          parts: [
-            { inlineData: { data: imageBase64, mimeType: mimeType || 'image/png' } },
-            { text: prompt || 'Describe this image in detail, including composition, subjects, text, and style.' },
-          ],
-        },
-        thinkingLevel: 'LOW',
-      });
-      res.json({ analysis: text });
-      return;
-    }
+    const duration = [15, 30, 60].includes(Number(durationSeconds)) ? Number(durationSeconds) : 30;
+    const sceneCount = duration === 15 ? 3 : duration === 60 ? 5 : 4;
+    const targetPlatform = (platform || 'Instagram & TikTok Reels').trim();
+    const targetGoal = (goal || 'Sales & Conversions').trim();
+    const targetTone = (tone || 'Bold & Modern').trim();
+    const targetCta = (cta || 'Shop Now').trim();
 
-    if (mode === 'svg') {
-      const ratioMap: Record<string, string> = {
-        '1:1': '0 0 800 800',
-        '16:9': '0 0 1280 720',
-        '4:3': '0 0 960 720',
-        '3:4': '0 0 720 960',
+    const userPrompt = [
+      `Brand / Business: ${(brandName || 'Untitled Brand').trim()}`,
+      `Product / Service: ${(productDescription || brandName || '').trim()}`,
+      `Target Audience: ${(targetAudience || 'General consumers interested in this offering').trim()}`,
+      `Primary Platform: ${targetPlatform}`,
+      `Campaign Goal: ${targetGoal}`,
+      `Tone & Style: ${targetTone}`,
+      `Video Duration: ${duration} seconds (${sceneCount} scenes)`,
+      `Call to Action: ${targetCta}`,
+      language && language !== 'auto'
+        ? `Output Language: ${language}`
+        : 'Output Language: Match the exact language of the Brand / Product Description.',
+    ].join('\n');
+
+    const { text, modelUsed } = await generateUnifiedText({
+      primaryModel: 'gemini-3.1-flash-lite',
+      contents: userPrompt,
+      systemInstruction: `You are a senior performance creative director & ad copywriter. Create a complete, high-converting ad campaign strictly for the user's brand/product (never promote LUNA AI unless the user explicitly asks to advertise LUNA AI).
+Return ONLY valid JSON with exact keys:
+- campaignTitle: short catchy campaign name
+- tagline: crisp 4-9 word headline tagline
+- brandColor: valid hex color suited to the brand (e.g. "#2563EB")
+- hooks: array of 3 objects { label, text } (scroll-stopping opening lines)
+- scenes: array of EXACTLY ${sceneCount} objects { timeRange, visual, onScreenText, voiceover } covering 0s to ${duration}s with short punchy onScreenText (max 7 words) ideal for animated video overlays
+- captions: object { tiktokReels, metaInstagram, linkedinYoutube, googleSearchHeadline, googleSearchDesc } (googleSearchHeadline max 30 chars, googleSearchDesc max 90 chars)
+- targetingTips: array of 4 actionable targeting/media-buying tips
+- launchChecklist: array of 4 practical pre-launch steps`,
+      thinkingLevel: 'MINIMAL',
+      jsonMode: true,
+    });
+
+    const parsed = parseGeminiJson<{
+      campaignTitle?: string;
+      tagline?: string;
+      brandColor?: string;
+      hooks?: Array<{ label: string; text: string }>;
+      scenes?: Array<{ timeRange: string; visual: string; onScreenText: string; voiceover: string }>;
+      captions?: {
+        tiktokReels?: string;
+        metaInstagram?: string;
+        linkedinYoutube?: string;
+        googleSearchHeadline?: string;
+        googleSearchDesc?: string;
       };
-      const viewBox = ratioMap[aspectRatio || '1:1'] || '0 0 800 800';
-      const { text: raw } = await generateUnifiedText({
-        primaryModel: getDefaultInternalModel(),
-        contents: `Create a high-craft, layered, editorial-grade SVG illustration for: "${prompt || 'Abstract geometric moon landscape'}". Use viewBox="${viewBox}". Include clean gradients, rich geometric layers, and balanced composition. Return ONLY valid raw <svg ...>...</svg> markup with no markdown fences.`,
-        thinkingLevel: 'MINIMAL',
-      });
-      const svgMatch = raw.match(/<svg[\s\S]*<\/svg>/i);
-      if (!svgMatch) {
-        res.status(500).json({ error: 'Model did not return valid SVG markup.' });
-        return;
-      }
-      const base64Svg = Buffer.from(svgMatch[0], 'utf-8').toString('base64');
-      res.json({
-        imageUrl: `data:image/svg+xml;base64,${base64Svg}`,
-        svgMarkup: svgMatch[0],
-        modelUsed: 'LUNA Vector Studio',
-      });
-      return;
-    }
+      targetingTips?: string[];
+      launchChecklist?: string[];
+    }>(text, {});
 
-    // Raster image generation: rotate across Gemini keys, then fall back across usable OpenAI DALL-E 3 keys
-    const openAiKeys = getUsableOpenAiKeys(getOpenAiApiKeys());
-    const hasGemini = hasUsableGeminiKey();
-    let lastErr: unknown;
+    const safeBrand = (brandName || 'Your Brand').trim();
+    const safeColor = /^#[0-9a-fA-F]{6}$/.test(String(parsed.brandColor || ''))
+      ? String(parsed.brandColor)
+      : '#7C52DC';
 
-    if (hasGemini) {
-      try {
-        const parts: Array<Record<string, unknown>> = [];
-        if (imageBase64) {
-          parts.push({ inlineData: { data: imageBase64, mimeType: mimeType || 'image/png' } });
-        }
-        parts.push({ text: prompt || 'Minimalist architectural interior' });
-
-        const response = await runWithGeminiKeyRotation((client) =>
-          client.models.generateContent({
-            model: 'gemini-3.1-flash-lite-image',
-            contents: { parts },
-            config: {
-              imageConfig: {
-                aspectRatio: aspectRatio || '1:1',
-              },
+    const scenes =
+      Array.isArray(parsed.scenes) && parsed.scenes.length > 0
+        ? parsed.scenes.slice(0, 6).map((s, i) => ({
+            timeRange: String(s.timeRange || `${i * Math.round(duration / sceneCount)}s-${(i + 1) * Math.round(duration / sceneCount)}s`),
+            visual: String(s.visual || `Dynamic showcase shot for ${safeBrand}`),
+            onScreenText: String(s.onScreenText || safeBrand),
+            voiceover: String(s.voiceover || ''),
+          }))
+        : [
+            {
+              timeRange: `0s-${Math.round(duration / 3)}s`,
+              visual: `Bold opening frame highlighting ${safeBrand}`,
+              onScreenText: `Meet ${safeBrand}`,
+              voiceover: `Ready for something better? Discover ${safeBrand}.`,
             },
-          }),
-        );
+            {
+              timeRange: `${Math.round(duration / 3)}s-${Math.round((duration * 2) / 3)}s`,
+              visual: 'Clean product benefit highlight with kinetic typography',
+              onScreenText: (productDescription || 'Built for real results').slice(0, 42),
+              voiceover: productDescription || `${safeBrand} delivers real value every day.`,
+            },
+            {
+              timeRange: `${Math.round((duration * 2) / 3)}s-${duration}s`,
+              visual: 'Strong branded end card with clear call to action',
+              onScreenText: targetCta,
+              voiceover: `${targetCta} with ${safeBrand} today.`,
+            },
+          ];
 
-        const images: string[] = [];
-        for (const part of response.candidates?.[0]?.content?.parts ?? []) {
-          if (part.inlineData?.data) {
-            const mime = part.inlineData.mimeType || 'image/png';
-            images.push(`data:${mime};base64,${part.inlineData.data}`);
-          }
-        }
-        if (images.length > 0) {
-          res.json({ images, modelUsed: 'LUNA Image Studio' });
-          return;
-        }
-      } catch (err) {
-        lastErr = err;
-        if (openAiKeys.length === 0) throw err;
-      }
-    }
-
-    for (const openAiKey of openAiKeys) {
-      try {
-        const imageUrl = await callOpenAiImageGeneration({
-          apiKey: openAiKey,
-          prompt: prompt || 'Minimalist architectural interior',
-          aspectRatio,
-        });
-        res.json({ images: [imageUrl], modelUsed: 'LUNA Image Studio (DALL-E 3)' });
-        return;
-      } catch (openAiErr) {
-        lastErr = openAiErr;
-      }
-    }
-
-    if (lastErr) throw lastErr;
-    res.status(500).json({ error: 'No image data was returned by the model.' });
+    res.json({
+      campaignTitle: String(parsed.campaignTitle || `${safeBrand} Launch Campaign`),
+      tagline: String(parsed.tagline || `${safeBrand} — Made for you`),
+      brandColor: safeColor,
+      hooks:
+        Array.isArray(parsed.hooks) && parsed.hooks.length > 0
+          ? parsed.hooks.slice(0, 5)
+          : [{ label: 'Primary Hook', text: `Discover why everyone is switching to ${safeBrand}.` }],
+      scenes,
+      captions: {
+        tiktokReels: String(parsed.captions?.tiktokReels || `${safeBrand}: ${productDescription || ''} ${targetCta}`),
+        metaInstagram: String(parsed.captions?.metaInstagram || `${safeBrand} — ${productDescription || ''} ${targetCta}`),
+        linkedinYoutube: String(parsed.captions?.linkedinYoutube || `Introducing ${safeBrand}: ${productDescription || ''}`),
+        googleSearchHeadline: String(parsed.captions?.googleSearchHeadline || `${safeBrand} | ${targetCta}`).slice(0, 30),
+        googleSearchDesc: String(parsed.captions?.googleSearchDesc || (productDescription || `Explore ${safeBrand} today.`)).slice(0, 90),
+      },
+      targetingTips: Array.isArray(parsed.targetingTips) ? parsed.targetingTips.slice(0, 6) : [],
+      launchChecklist: Array.isArray(parsed.launchChecklist) ? parsed.launchChecklist.slice(0, 6) : [],
+      modelUsed,
+    });
   } catch (err) {
     const formatted = formatGeminiError(err);
-    const requiresPaidKey = formatted.status === 403 || formatted.status === 429;
-    res.status(formatted.status).json({
-      error: requiresPaidKey
-        ? 'Raster image generation requires a billing-enabled API key in Settings > Secrets. You can still use Vector SVG Artwork generation and Image Analysis right now.'
-        : formatted.message,
-      requiresPaidKey,
-    });
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 

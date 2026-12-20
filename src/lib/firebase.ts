@@ -428,7 +428,7 @@ export async function connectGoogleSlides(): Promise<string> {
     } else {
       const provider = buildGoogleProvider({
         includeSlidesScopes: true,
-        prompt: 'select_account',
+        prompt: 'select_account consent',
       });
       cred = await signInWithPopup(auth, provider);
     }
@@ -862,12 +862,12 @@ export async function saveArtifactRecord(artifact: GeneratedArtifact, uid: strin
   }
 }
 
-export async function listUsersForAdmin(): Promise<UserProfile[]> {
+export async function deleteArtifactRecord(artifactId: string): Promise<void> {
+  const path = `artifacts/${artifactId}`;
   try {
-    const snap = await getDocs(query(collection(db, 'users'), limit(100)));
-    return snap.docs.map((d) => d.data() as UserProfile);
+    await deleteDoc(doc(db, 'artifacts', artifactId));
   } catch (error) {
-    handleFirestoreError(error, OperationType.LIST, 'users');
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

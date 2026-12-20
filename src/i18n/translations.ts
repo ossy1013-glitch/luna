@@ -36,14 +36,13 @@ type TranslationKeys = {
   deepResearch: string;
   planningMode: string;
   codingAgent: string;
+  pythonCompiler: string;
   websiteBuilder: string;
   documentStudio: string;
   presentationStudio: string;
-  imageStudio: string;
   fileAnalysis: string;
   promoStudio: string;
   settings: string;
-  adminDashboard: string;
   signIn: string;
   signOut: string;
   welcomeTitle: string;
@@ -82,14 +81,13 @@ const EN: TranslationKeys = {
   deepResearch: 'Web Research',
   planningMode: 'Task Planner',
   codingAgent: 'Coding Assistant',
+  pythonCompiler: 'Python Compiler',
   websiteBuilder: 'Website Builder',
   documentStudio: 'Document Generator',
   presentationStudio: 'Presentation Studio',
-  imageStudio: 'Image Generation',
   fileAnalysis: 'File Analysis',
-  promoStudio: 'Ad Video & Growth',
+  promoStudio: 'Ad Generator (Free)',
   settings: 'Settings',
-  adminDashboard: 'Owner Console',
   signIn: 'Sign In',
   signOut: 'Sign Out',
   welcomeTitle: 'What can I help you with?',
@@ -128,14 +126,13 @@ const AR: TranslationKeys = {
   deepResearch: 'بحث الويب',
   planningMode: 'وضع التخطيط',
   codingAgent: 'مساعد البرمجة',
+  pythonCompiler: 'مترجم بايثون',
   websiteBuilder: 'منشئ المواقع',
   documentStudio: 'مولّد المستندات',
   presentationStudio: 'استوديو العروض',
-  imageStudio: 'توليد الصور',
   fileAnalysis: 'تحليل الملفات',
-  promoStudio: 'فيديو الإعلان والتسويق',
+  promoStudio: 'مولّد الإعلانات المجاني',
   settings: 'الإعدادات',
-  adminDashboard: 'لوحة المالك',
   signIn: 'تسجيل الدخول',
   signOut: 'تسجيل الخروج',
   welcomeTitle: 'كيف يمكن لـ LUNA مساعدتك اليوم؟',
@@ -170,7 +167,6 @@ const FR: TranslationKeys = {
   websiteBuilder: 'Créateur de Sites',
   documentStudio: 'Studio Documents',
   presentationStudio: 'Studio Présentations',
-  imageStudio: 'Studio Images',
   fileAnalysis: 'Analyse de fichiers',
   settings: 'Paramètres',
   signIn: 'Connexion',
@@ -202,7 +198,6 @@ const ES: TranslationKeys = {
   codingAgent: 'Agente de Código',
   documentStudio: 'Estudio de Documentos',
   presentationStudio: 'Estudio de Presentaciones',
-  imageStudio: 'Estudio de Imágenes',
   fileAnalysis: 'Análisis de Archivos',
   settings: 'Ajustes',
   signIn: 'Iniciar sesión',
@@ -234,7 +229,6 @@ const DE: TranslationKeys = {
   codingAgent: 'Coding-Agent',
   documentStudio: 'Dokument-Studio',
   presentationStudio: 'Präsentations-Studio',
-  imageStudio: 'Bild-Studio',
   fileAnalysis: 'Dateianalyse',
   settings: 'Einstellungen',
   signIn: 'Anmelden',
@@ -266,7 +260,6 @@ const ZH: TranslationKeys = {
   codingAgent: '编程助手',
   documentStudio: '文档工作室',
   presentationStudio: '演示文稿工作室',
-  imageStudio: '图像工作室',
   fileAnalysis: '文件分析',
   settings: '设置',
   signIn: '登录',
@@ -298,7 +291,6 @@ const JA: TranslationKeys = {
   codingAgent: 'コーディングエージェント',
   documentStudio: 'ドキュメントスタジオ',
   presentationStudio: 'プレゼンスタジオ',
-  imageStudio: '画像スタジオ',
   fileAnalysis: 'ファイル分析',
   settings: '設定',
   signIn: 'サインイン',
@@ -330,7 +322,6 @@ const HI: TranslationKeys = {
   codingAgent: 'कोडिंग एजेंट',
   documentStudio: 'दस्तावेज़ स्टूडियो',
   presentationStudio: 'प्रेज़ेंटेशन स्टूडियो',
-  imageStudio: 'इमेज स्टूडियो',
   fileAnalysis: 'फ़ाइल विश्लेषण',
   settings: 'सेटिंग्स',
   signIn: 'साइन इन',
@@ -362,7 +353,6 @@ const PT: TranslationKeys = {
   codingAgent: 'Agente de Código',
   documentStudio: 'Estúdio de Documentos',
   presentationStudio: 'Estúdio de Apresentações',
-  imageStudio: 'Estúdio de Imagens',
   fileAnalysis: 'Análise de Arquivos',
   settings: 'Configurações',
   signIn: 'Entrar',

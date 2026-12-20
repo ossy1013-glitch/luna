@@ -4,27 +4,26 @@ import {
   Code2,
   Compass,
   FileSearch,
-  FileText,
   Film,
+  Filter,
   Globe,
-  Image as ImageIcon,
+  Hexagon,
   Layers,
+  LayoutGrid,
   ListTodo,
   LogIn,
   LogOut,
-  Moon,
-  PanelLeftClose,
-  PanelLeftOpen,
+  MoreHorizontal,
+  PanelLeft,
   Pencil,
   Pin,
   PinOff,
   Plus,
   Search,
   Settings,
-  ShieldCheck,
-  Sun,
+  SquarePen,
+  Terminal,
   Trash2,
-  Wrench,
   X,
 } from 'lucide-react';
 import { LunaLogo } from './LunaLogo';
@@ -49,7 +48,6 @@ interface SidebarProps {
   theme: ThemeMode;
   onToggleTheme: () => void;
   user: UserProfile | null;
-  isAdmin: boolean;
   onOpenAuth: () => void;
   onOpenSettings: () => void;
   onSignOut: () => void;
@@ -70,66 +68,64 @@ export function Sidebar({
   onRenameConversation,
   onDeleteConversation,
   language,
-  theme,
-  onToggleTheme,
   user,
-  isAdmin,
   onOpenAuth,
   onOpenSettings,
   onSignOut,
 }: SidebarProps) {
+  const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [filterPinnedOnly, setFilterPinnedOnly] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editTitle, setEditTitle] = useState('');
-  const [toolsOpen, setToolsOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const collapsedToolsRef = useRef<HTMLDivElement>(null);
 
   const labels = t(language);
 
-  const tools: Array<{ id: WorkspaceMode; label: string; icon: typeof Code2 }> = [
-    { id: 'coding', label: labels.codingAgent, icon: Code2 },
-    { id: 'documents', label: labels.documentStudio, icon: FileText },
-    { id: 'presentations', label: labels.presentationStudio, icon: Layers },
-    { id: 'research', label: labels.deepResearch, icon: Compass },
-    { id: 'images', label: labels.imageStudio, icon: ImageIcon },
-    { id: 'websites', label: labels.websiteBuilder, icon: Globe },
-    { id: 'planning', label: labels.planningMode, icon: ListTodo },
-    { id: 'files', label: labels.fileAnalysis, icon: FileSearch },
-    { id: 'promo', label: labels.promoStudio, icon: Film },
+  useEffect(() => {
+    if (searchOpen && !collapsed) {
+      const id = window.setTimeout(() => searchInputRef.current?.focus(), 40);
+      return () => window.clearTimeout(id);
+    }
+  }, [searchOpen, collapsed]);
+
+  const primaryItems: Array<{
+    id: WorkspaceMode;
+    label: string;
+    icon: typeof LayoutGrid;
+  }> = [
+    { id: 'documents', label: 'Library', icon: LayoutGrid },
+    { id: 'presentations', label: 'Presentations', icon: Layers },
+    { id: 'promo', label: 'Ad Studio', icon: Film },
   ];
 
-  useEffect(() => {
-    if (!collapsed || !toolsOpen) return;
-    const onPointerDown = (e: MouseEvent) => {
-      if (collapsedToolsRef.current && !collapsedToolsRef.current.contains(e.target as Node)) {
-        setToolsOpen(false);
-      }
-    };
-    const onEscape = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') setToolsOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onEscape);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onEscape);
-    };
-  }, [collapsed, toolsOpen]);
+  const moreItems: Array<{
+    id: WorkspaceMode;
+    label: string;
+    icon: typeof Code2;
+  }> = [
+    { id: 'python', label: labels.pythonCompiler, icon: Terminal },
+    { id: 'coding', label: labels.codingAgent, icon: Code2 },
+    { id: 'research', label: labels.deepResearch, icon: Compass },
+    { id: 'planning', label: labels.planningMode, icon: ListTodo },
+    { id: 'files', label: labels.fileAnalysis, icon: FileSearch },
+    { id: 'websites', label: labels.websiteBuilder, icon: Globe },
+  ];
 
-  const { pinnedConversations, recentConversations } = useMemo(() => {
+  const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const matches = conversations.filter(
-      (c) =>
-        !q ||
+    const matches = conversations.filter((c) => {
+      if (filterPinnedOnly && !c.pinned) return false;
+      if (!q) return true;
+      return (
         c.title.toLowerCase().includes(q) ||
-        (c.lastMessagePreview || '').toLowerCase().includes(q),
-    );
-    return {
-      pinnedConversations: matches.filter((c) => c.pinned),
-      recentConversations: matches.filter((c) => !c.pinned),
-    };
-  }, [conversations, searchQuery]);
+        (c.lastMessagePreview || '').toLowerCase().includes(q)
+      );
+    });
+    // Keep pinned at top while preserving natural flat list order
+    return [...matches.filter((c) => c.pinned), ...matches.filter((c) => !c.pinned)];
+  }, [conversations, searchQuery, filterPinnedOnly]);
 
   const commitRename = (id: string) => {
     if (editTitle.trim()) {
@@ -143,10 +139,10 @@ export function Sidebar({
     return (
       <div
         key={conv.id}
-        className={`group flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-[10px] text-[13px] transition-colors duration-150 ${
+        className={`group flex items-center justify-between gap-1 px-2.5 py-1.5 rounded-lg text-[13px] transition-colors duration-150 ${
           isActive
-            ? 'bg-white dark:bg-[#1E1E25] text-[#14131A] dark:text-[#F2F2F6] border border-[#E6E5EE] dark:border-[#2A2A34]'
-            : 'text-[#595766] dark:text-[#9D9BAD] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6] border border-transparent'
+            ? 'bg-[#E5E7EB] dark:bg-[#242426] text-[#111827] dark:text-[#FFFFFF] font-medium'
+            : 'text-[#374151] dark:text-[#E2E4E9] hover:bg-[#E8EAED] dark:hover:bg-[#1E1F21]'
         }`}
       >
         {editingId === conv.id ? (
@@ -160,13 +156,13 @@ export function Sidebar({
                 if (e.key === 'Escape') setEditingId(null);
               }}
               autoFocus
-              className="flex-1 min-w-0 bg-transparent border-b border-[#7C52DC] dark:border-[#9670F5] text-xs focus:outline-none py-0.5 text-[#14131A] dark:text-[#F2F2F6]"
+              className="flex-1 min-w-0 bg-transparent border-b border-[#3B5CE6] text-xs focus:outline-none py-0.5 text-[#1A1D26] dark:text-white"
             />
             <button
               type="button"
               onClick={() => commitRename(conv.id)}
               aria-label="Save title"
-              className="p-1 text-emerald-600 dark:text-emerald-400 shrink-0"
+              className="p-1 text-emerald-500 shrink-0"
             >
               <Check className="w-3.5 h-3.5" />
             </button>
@@ -175,6 +171,7 @@ export function Sidebar({
           <>
             <button
               type="button"
+              dir="auto"
               title={conv.title}
               onClick={() => {
                 onSelectConversation(conv);
@@ -182,9 +179,7 @@ export function Sidebar({
               }}
               className="flex-1 flex items-center gap-2 text-start min-w-0 py-0.5 cursor-pointer"
             >
-              {conv.pinned && (
-                <Pin className="w-3 h-3 shrink-0 text-[#7C52DC] dark:text-[#9670F5]" />
-              )}
+              {conv.pinned && <Pin className="w-3 h-3 shrink-0 text-[#7BA0FF]" />}
               <span className="truncate">{conv.title}</span>
             </button>
             <div className="opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus-within:opacity-100 focus-within:pointer-events-auto flex items-center gap-0.5 shrink-0 transition-opacity duration-150">
@@ -196,10 +191,8 @@ export function Sidebar({
                   e.stopPropagation();
                   onTogglePinConversation(conv.id, !conv.pinned);
                 }}
-                className={`p-1 rounded-md hover:bg-[#E6E5EE]/80 dark:hover:bg-[#2A2A34] transition-colors ${
-                  conv.pinned
-                    ? 'text-[#7C52DC] dark:text-[#9670F5]'
-                    : 'text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
+                className={`p-1 rounded hover:bg-black/10 dark:hover:bg-white/10 ${
+                  conv.pinned ? 'text-[#7BA0FF]' : 'text-[#6B7280] dark:text-[#9AA0A6]'
                 }`}
               >
                 {conv.pinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
@@ -213,7 +206,7 @@ export function Sidebar({
                   setEditingId(conv.id);
                   setEditTitle(conv.title);
                 }}
-                className="p-1 rounded-md text-[#666474] dark:text-[#9492A2] hover:bg-[#E6E5EE]/80 dark:hover:bg-[#2A2A34] hover:text-[#14131A] dark:hover:text-[#F2F2F6]"
+                className="p-1 rounded text-[#6B7280] dark:text-[#9AA0A6] hover:bg-black/10 dark:hover:bg-white/10 hover:text-[#1A1D26] dark:hover:text-white"
               >
                 <Pencil className="w-3 h-3" />
               </button>
@@ -225,7 +218,7 @@ export function Sidebar({
                   e.stopPropagation();
                   onDeleteConversation(conv.id);
                 }}
-                className="p-1 rounded-md text-[#666474] dark:text-[#9492A2] hover:bg-red-500/10 hover:text-red-500"
+                className="p-1 rounded text-[#6B7280] dark:text-[#9AA0A6] hover:bg-red-500/15 hover:text-red-400"
               >
                 <Trash2 className="w-3 h-3" />
               </button>
@@ -236,16 +229,14 @@ export function Sidebar({
     );
   };
 
-  const isDarkTheme =
-    theme === 'dark' ||
-    (theme === 'system' &&
-      typeof document !== 'undefined' &&
-      document.documentElement.classList.contains('dark'));
+  const isNewChatActive = mode === 'chat' && !activeConversationId;
+  const displayName = user?.displayName || 'Guest';
+  const avatarLetter = displayName.slice(0, 1).toUpperCase() || 'L';
 
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-[#F7F7F9] dark:bg-[#0C0C0F] border-e border-[#E6E5EE] dark:border-[#22222B]">
-      {/* Brand & Sidebar Collapse */}
-      <div className="h-12 shrink-0 flex items-center justify-between px-3">
+    <div className="flex flex-col h-full bg-[#F3F4F6] dark:bg-[#141414] text-[#1A1D26] dark:text-[#F1F3F5] border-e border-[#E5E7EB] dark:border-white/[0.06]">
+      {/* Top Header: LUNA Brand + Search + Collapse */}
+      <div className="h-14 shrink-0 flex items-center justify-between px-3.5">
         <button
           type="button"
           onClick={() => {
@@ -253,69 +244,72 @@ export function Sidebar({
             onNewChat();
             onCloseMobile();
           }}
-          className="flex items-center gap-2 rounded-lg focus:outline-none"
+          className="flex items-center gap-2 rounded-lg focus:outline-none min-w-0"
         >
-          <LunaLogo size={24} showWordmark={!collapsed} />
+          <LunaLogo size={22} showWordmark={!collapsed} />
         </button>
-        <div className="flex items-center gap-1">
+
+        {!collapsed && (
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen((prev) => {
+                  if (prev) setSearchQuery('');
+                  return !prev;
+                });
+              }}
+              aria-label={labels.searchConversations}
+              title={labels.searchConversations}
+              className={`p-2 rounded-full transition-colors duration-150 ${
+                searchOpen
+                  ? 'bg-black/10 dark:bg-white/10 text-[#1A1D26] dark:text-white'
+                  : 'text-[#5A6375] dark:text-[#9AA0A6] hover:bg-black/5 dark:hover:bg-white/[0.07] hover:text-[#1A1D26] dark:hover:text-white'
+              }`}
+            >
+              <Search className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              aria-label="Collapse sidebar"
+              title="Collapse sidebar"
+              className="hidden lg:inline-flex p-2 rounded-full text-[#5A6375] dark:text-[#9AA0A6] hover:bg-black/5 dark:hover:bg-white/[0.07] hover:text-[#1A1D26] dark:hover:text-white transition-colors duration-150"
+            >
+              <PanelLeft className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Close sidebar"
+              className="lg:hidden p-2 rounded-full text-[#5A6375] dark:text-[#9AA0A6] hover:bg-black/5 dark:hover:bg-white/[0.07]"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Expand button when collapsed */}
+      {collapsed && (
+        <div className="px-2.5 pb-2 flex justify-center">
           <button
             type="button"
             onClick={onToggleCollapse}
-            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-            className="hidden lg:inline-flex p-1.5 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors duration-150"
+            aria-label="Expand sidebar"
+            title="Expand sidebar"
+            className="p-2 rounded-full text-[#5A6375] dark:text-[#9AA0A6] hover:bg-black/5 dark:hover:bg-white/[0.08] hover:text-[#1A1D26] dark:hover:text-white transition-colors"
           >
-            {collapsed ? (
-              <PanelLeftOpen className="w-4 h-4" />
-            ) : (
-              <PanelLeftClose className="w-4 h-4" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={onCloseMobile}
-            aria-label="Close sidebar"
-            className="lg:hidden p-1.5 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D]"
-          >
-            <X className="w-4 h-4" />
+            <PanelLeft className="w-4 h-4" />
           </button>
         </div>
-      </div>
+      )}
 
-      {/* Primary Actions: New Chat, Search, and Single Tools Menu */}
-      <div className="px-2.5 pt-1 pb-2.5 space-y-1.5">
-        <button
-          type="button"
-          onClick={() => {
-            onSelectMode('chat');
-            onNewChat();
-            onCloseMobile();
-          }}
-          title={collapsed ? labels.newChat : undefined}
-          className={`w-full flex items-center ${
-            collapsed ? 'justify-center px-2' : 'px-3'
-          } gap-2.5 py-2 rounded-[10px] border border-[#E6E5EE] dark:border-[#24242E] bg-white dark:bg-[#16161B] hover:border-[#7C52DC]/60 dark:hover:border-[#9670F5]/60 text-[13px] font-medium text-[#14131A] dark:text-[#F2F2F6] transition-colors duration-150`}
-        >
-          <Plus className="w-4 h-4 shrink-0 text-[#7C52DC] dark:text-[#9670F5]" />
-          {!collapsed && <span className="truncate">{labels.newChat}</span>}
-        </button>
-
-        {collapsed ? (
-          <button
-            type="button"
-            onClick={() => {
-              onToggleCollapse();
-              setTimeout(() => searchInputRef.current?.focus(), 160);
-            }}
-            title={labels.searchConversations}
-            aria-label={labels.searchConversations}
-            className="w-full flex items-center justify-center px-2 py-2 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors duration-150"
-          >
-            <Search className="w-4 h-4" />
-          </button>
-        ) : (
+      {/* Optional inline search input toggled by top-right Search icon */}
+      {!collapsed && searchOpen && (
+        <div className="px-3 pb-2.5">
           <div className="relative">
-            <Search className="w-3.5 h-3.5 absolute start-3 top-2.5 text-[#666474] dark:text-[#9492A2]" />
+            <Search className="w-3.5 h-3.5 absolute start-3 top-2.5 text-[#6B7280] dark:text-[#9AA0A6]" />
             <input
               ref={searchInputRef}
               type="text"
@@ -323,95 +317,102 @@ export function Sidebar({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder={labels.searchConversations}
               aria-label={labels.searchConversations}
-              className="w-full ps-8 pe-7 py-2 rounded-[10px] border border-transparent hover:border-[#E6E5EE] dark:hover:border-[#24242E] focus:border-[#7C52DC] dark:focus:border-[#9670F5] bg-[#ECEBF2]/75 dark:bg-[#16161B] text-xs text-[#14131A] dark:text-[#F2F2F6] placeholder:text-[#666474] dark:placeholder:text-[#9492A2] focus:outline-none transition-colors duration-150"
+              className="w-full ps-8 pe-7 py-1.5 rounded-full border border-[#D1D5DB] dark:border-white/[0.1] bg-white dark:bg-[#1E1F22] text-xs text-[#1A1D26] dark:text-white placeholder:text-[#6B7280] dark:placeholder:text-[#9AA0A6] focus:outline-none focus:border-[#3B5CE6]"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="Clear search"
-                className="absolute end-2 top-2 p-0.5 rounded text-[#666474] hover:text-[#14131A] dark:hover:text-[#F2F2F6]"
+                className="absolute end-2.5 top-2 text-[#6B7280] hover:text-[#1A1D26] dark:hover:text-white"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Collapsed Desktop Icon-Rail Tools Popover */}
-        {collapsed && (
-          <div className="relative" ref={collapsedToolsRef}>
+      {/* Main Scrollable Navigation & Flat History */}
+      <div className="flex-1 overflow-y-auto px-2.5 pb-3 space-y-5">
+        {/* Primary Links */}
+        <nav className="space-y-0.5 pt-1" aria-label="Primary navigation">
+          <button
+            type="button"
+            onClick={() => {
+              onSelectMode('chat');
+              onNewChat();
+              onCloseMobile();
+            }}
+            title={collapsed ? labels.newChat : undefined}
+            className={`w-full flex items-center ${
+              collapsed ? 'justify-center px-2' : 'px-3'
+            } gap-3 py-2 rounded-full text-[13.5px] transition-colors duration-150 ${
+              isNewChatActive
+                ? 'bg-[#E5E7EB] dark:bg-[#232325] text-[#111827] dark:text-white font-medium'
+                : 'text-[#374151] dark:text-[#E2E4E9] hover:bg-[#E8EAED] dark:hover:bg-[#1E1F21]'
+            }`}
+          >
+            <SquarePen className="w-4 h-4 shrink-0" />
+            {!collapsed && <span className="truncate">New chat</span>}
+          </button>
+
+          {primaryItems.map((item) => {
+            const Icon = item.icon;
+            const active = mode === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  onSelectMode(item.id);
+                  onCloseMobile();
+                }}
+                title={collapsed ? item.label : undefined}
+                className={`w-full flex items-center ${
+                  collapsed ? 'justify-center px-2' : 'px-3'
+                } gap-3 py-2 rounded-full text-[13.5px] transition-colors duration-150 ${
+                  active
+                    ? 'bg-[#E5E7EB] dark:bg-[#232325] text-[#111827] dark:text-white font-medium'
+                    : 'text-[#374151] dark:text-[#E2E4E9] hover:bg-[#E8EAED] dark:hover:bg-[#1E1F21]'
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                {!collapsed && <span className="truncate">{item.label}</span>}
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => {
+              onOpenSettings();
+              onCloseMobile();
+            }}
+            title={collapsed ? 'Customise' : undefined}
+            className={`w-full flex items-center ${
+              collapsed ? 'justify-center px-2' : 'px-3'
+            } gap-3 py-2 rounded-full text-[13.5px] text-[#374151] dark:text-[#E2E4E9] hover:bg-[#E8EAED] dark:hover:bg-[#1E1F21] transition-colors duration-150`}
+          >
+            <Hexagon className="w-4 h-4 shrink-0" />
+            {!collapsed && <span className="truncate">Customise</span>}
+          </button>
+
+          {!collapsed && (
             <button
               type="button"
-              onClick={() => setToolsOpen((o) => !o)}
-              aria-expanded={toolsOpen}
-              title={labels.tools}
-              aria-label={labels.tools}
-              className={`w-full flex items-center justify-center px-2 py-2 rounded-[10px] text-[13px] font-medium transition-colors duration-150 ${
-                mode !== 'chat' || toolsOpen
-                  ? 'bg-[#EDE7FA]/80 dark:bg-[#231C38] text-[#7C52DC] dark:text-[#C4AEFF]'
-                  : 'text-[#4B4958] dark:text-[#A3A1B0] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6]'
-              }`}
+              onClick={() => setMoreOpen((o) => !o)}
+              aria-expanded={moreOpen}
+              className="w-full flex items-center px-3 gap-3 py-2 rounded-full text-[13.5px] text-[#374151] dark:text-[#E2E4E9] hover:bg-[#E8EAED] dark:hover:bg-[#1E1F21] transition-colors duration-150"
             >
-              <Wrench className="w-4 h-4 shrink-0" />
+              <MoreHorizontal className="w-4 h-4 shrink-0" />
+              <span className="truncate">{moreOpen ? 'Less' : 'More'}</span>
             </button>
+          )}
 
-            {toolsOpen && (
-              <div className="absolute start-full top-0 ms-2 w-52 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] shadow-xl p-1.5 z-40 space-y-0.5">
-                {tools.map((item) => {
-                  const Icon = item.icon;
-                  const active = mode === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        onSelectMode(item.id);
-                        setToolsOpen(false);
-                      }}
-                      className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors duration-150 ${
-                        active
-                          ? 'bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]'
-                          : 'text-[#4B4958] dark:text-[#C5C3D1] hover:bg-[#F1F0F6] dark:hover:bg-[#202027]'
-                      }`}
-                    >
-                      <Icon className="w-3.5 h-3.5 shrink-0 text-[#7C52DC] dark:text-[#9670F5]" />
-                      <span className="truncate">{item.label}</span>
-                    </button>
-                  );
-                })}
-                {isAdmin && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectMode('admin');
-                      setToolsOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors duration-150 ${
-                      mode === 'admin'
-                        ? 'bg-[#EDE7FA] dark:bg-[#261E3D] text-[#7C52DC] dark:text-[#C4AEFF]'
-                        : 'text-[#4B4958] dark:text-[#C5C3D1] hover:bg-[#F1F0F6] dark:hover:bg-[#202027]'
-                    }`}
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#7C52DC] dark:text-[#9670F5]" />
-                    <span className="truncate">{labels.adminDashboard}</span>
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Scrollable Tools & Conversation History */}
-      <div className="flex-1 overflow-y-auto px-2.5 space-y-4 pb-3">
-        {!collapsed && (
-          <div>
-            <div className="px-2.5 mb-1 text-[11px] font-medium text-[#666474] dark:text-[#7E7C8F]">
-              {labels.tools}
-            </div>
-            <nav className="space-y-0.5" aria-label={labels.tools}>
-              {tools.map((item) => {
+          {!collapsed && moreOpen && (
+            <div className="ps-3 space-y-0.5 pt-0.5">
+              {moreItems.map((item) => {
                 const Icon = item.icon;
                 const active = mode === item.id;
                 return (
@@ -422,160 +423,171 @@ export function Sidebar({
                       onSelectMode(item.id);
                       onCloseMobile();
                     }}
-                    className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-[13px] transition-colors duration-150 ${
+                    className={`w-full flex items-center px-3 gap-3 py-1.5 rounded-full text-[13px] transition-colors duration-150 ${
                       active
-                        ? 'bg-white dark:bg-[#1E1E25] text-[#7C52DC] dark:text-[#C4AEFF] font-medium border border-[#E6E5EE] dark:border-[#2A2A34]'
-                        : 'text-[#595766] dark:text-[#9D9BAD] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6] border border-transparent'
+                        ? 'bg-[#E5E7EB] dark:bg-[#232325] text-[#111827] dark:text-white font-medium'
+                        : 'text-[#5A6375] dark:text-[#B5B9C2] hover:bg-[#E8EAED] dark:hover:bg-[#1E1F21] hover:text-[#111827] dark:hover:text-white'
                     }`}
                   >
-                    <Icon
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        active ? 'text-[#7C52DC] dark:text-[#9670F5]' : ''
-                      }`}
-                    />
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
                     <span className="truncate">{item.label}</span>
                   </button>
                 );
               })}
-
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onSelectMode('admin');
-                    onCloseMobile();
-                  }}
-                  className={`w-full flex items-center gap-2.5 px-2.5 py-1.5 rounded-[10px] text-[13px] transition-colors duration-150 ${
-                    mode === 'admin'
-                      ? 'bg-white dark:bg-[#1E1E25] text-[#7C52DC] dark:text-[#C4AEFF] font-medium border border-[#E6E5EE] dark:border-[#2A2A34]'
-                      : 'text-[#595766] dark:text-[#9D9BAD] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6] border border-transparent'
-                  }`}
-                >
-                  <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#7C52DC] dark:text-[#9670F5]" />
-                  <span className="truncate">{labels.adminDashboard}</span>
-                </button>
-              )}
-            </nav>
-          </div>
-        )}
-        {!collapsed && pinnedConversations.length > 0 && (
-          <div>
-            <div className="px-2.5 mb-1 text-[11px] font-medium text-[#666474] dark:text-[#7E7C8F]">
-              {labels.pinnedChats}
             </div>
-            <div className="space-y-0.5">{pinnedConversations.map(renderConversationRow)}</div>
-          </div>
-        )}
+          )}
+        </nav>
 
+        {/* Workspaces Section (mirrors "Notebooks" in reference layout) */}
         {!collapsed && (
-          <div>
-            <div className="px-2.5 mb-1 text-[11px] font-medium text-[#666474] dark:text-[#7E7C8F]">
-              {labels.recentChats}
+          <div className="space-y-1">
+            <div className="px-3 text-[11.5px] font-medium text-[#6B7280] dark:text-[#8E939C]">
+              Workspaces
             </div>
-            {pinnedConversations.length === 0 && recentConversations.length === 0 ? (
-              <p className="px-2.5 py-2 text-xs text-[#666474] dark:text-[#7E7C8F]">
-                {searchQuery ? 'No matching conversations' : labels.noConversations}
-              </p>
-            ) : recentConversations.length === 0 ? (
-              <p className="px-2.5 py-1.5 text-xs text-[#666474] dark:text-[#7E7C8F]">
-                All conversations are pinned above.
+            <button
+              type="button"
+              onClick={() => {
+                onSelectMode('websites');
+                onCloseMobile();
+              }}
+              className={`w-full flex items-center px-3 gap-3 py-1.5 rounded-full text-[13.5px] transition-colors duration-150 ${
+                mode === 'websites'
+                  ? 'bg-[#E5E7EB] dark:bg-[#232325] text-[#111827] dark:text-white font-medium'
+                  : 'text-[#374151] dark:text-[#E2E4E9] hover:bg-[#E8EAED] dark:hover:bg-[#1E1F21]'
+              }`}
+            >
+              <Plus className="w-4 h-4 shrink-0" />
+              <span className="truncate">New website</span>
+            </button>
+          </div>
+        )}
+
+        {/* History Section ("All" + Filter toggle icon matching reference layout) */}
+        {!collapsed && (
+          <div className="space-y-1">
+            <div className="flex items-center justify-between px-3">
+              <span className="text-[11.5px] font-medium text-[#6B7280] dark:text-[#8E939C]">
+                {filterPinnedOnly ? 'Pinned' : 'All'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setFilterPinnedOnly((v) => !v)}
+                title={filterPinnedOnly ? 'Show all chats' : 'Show pinned chats only'}
+                aria-label={filterPinnedOnly ? 'Show all chats' : 'Filter pinned chats'}
+                className={`p-1 rounded transition-colors ${
+                  filterPinnedOnly
+                    ? 'text-[#3B5CE6] dark:text-[#7BA0FF] bg-[#3B5CE6]/10'
+                    : 'text-[#6B7280] dark:text-[#8E939C] hover:text-[#111827] dark:hover:text-white'
+                }`}
+              >
+                <Filter className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {filteredConversations.length === 0 ? (
+              <p className="px-3 py-2 text-xs text-[#6B7280] dark:text-[#767A82]">
+                {searchQuery
+                  ? 'No matching chats'
+                  : filterPinnedOnly
+                    ? 'No pinned chats yet'
+                    : labels.noConversations}
               </p>
             ) : (
-              <div className="space-y-0.5">{recentConversations.map(renderConversationRow)}</div>
+              <div className="space-y-0.5">{filteredConversations.map(renderConversationRow)}</div>
             )}
           </div>
         )}
       </div>
 
-      {/* Footer: Theme Toggle, Settings & Account */}
-      <div className="p-2.5 border-t border-[#E6E5EE] dark:border-[#22222B] space-y-1">
-        <button
-          type="button"
-          onClick={onToggleTheme}
-          title={isDarkTheme ? 'Switch to light mode' : 'Switch to dark mode'}
-          aria-label="Toggle theme"
-          className={`w-full flex items-center ${
-            collapsed ? 'justify-center px-2' : 'justify-between px-2.5'
-          } gap-2.5 py-1.5 rounded-[10px] text-[13px] text-[#595766] dark:text-[#9D9BAD] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors duration-150`}
-        >
-          <span className="inline-flex items-center gap-2.5">
-            {isDarkTheme ? <Sun className="w-4 h-4 shrink-0" /> : <Moon className="w-4 h-4 shrink-0" />}
-            {!collapsed && <span>{isDarkTheme ? 'Light mode' : 'Dark mode'}</span>}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            onOpenSettings();
-            onCloseMobile();
-          }}
-          title={collapsed ? labels.settings : undefined}
-          className={`w-full flex items-center ${
-            collapsed ? 'justify-center px-2' : 'px-2.5'
-          } gap-2.5 py-1.5 rounded-[10px] text-[13px] text-[#595766] dark:text-[#9D9BAD] hover:bg-[#ECEBF2] dark:hover:bg-[#18181D] hover:text-[#14131A] dark:hover:text-[#F2F2F6] transition-colors duration-150`}
-        >
-          <Settings className="w-4 h-4 shrink-0" />
-          {!collapsed && <span>{labels.settings}</span>}
-        </button>
-
+      {/* Bottom Profile Row (mirrors violet initial avatar + name + Settings gear) */}
+      <div className="px-3 py-2.5 shrink-0">
         {user ? (
           <div
-            className={`flex items-center ${
-              collapsed ? 'justify-center p-1.5' : 'justify-between px-2.5 py-1.5'
-            } gap-2 rounded-[10px] hover:bg-[#ECEBF2]/70 dark:hover:bg-[#18181D] transition-colors duration-150`}
+            className={`group flex items-center ${
+              collapsed ? 'justify-center' : 'justify-between'
+            } gap-2 px-1 py-1 rounded-full hover:bg-black/5 dark:hover:bg-white/[0.05] transition-colors`}
           >
             <div className="flex items-center gap-2.5 min-w-0">
               {user.photoURL ? (
                 <img
                   src={user.photoURL}
-                  alt={user.displayName}
+                  alt={displayName}
                   referrerPolicy="no-referrer"
                   className="w-7 h-7 rounded-full object-cover shrink-0"
                 />
               ) : (
-                <div className="w-7 h-7 rounded-full bg-[#7C52DC] dark:bg-[#9670F5] text-white flex items-center justify-center text-xs font-semibold shrink-0">
-                  {user.displayName.slice(0, 1).toUpperCase()}
+                <div className="w-7 h-7 rounded-full bg-[#9334E6] text-white flex items-center justify-center text-xs font-semibold shrink-0">
+                  {avatarLetter}
                 </div>
               )}
               {!collapsed && (
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-[#14131A] dark:text-[#F2F2F6] truncate">
-                    {user.displayName}
-                  </div>
-                  <div className="text-[11px] text-[#666474] dark:text-[#7E7C8F] truncate">
-                    {user.email}
-                  </div>
-                </div>
+                <span className="text-[13.5px] font-medium text-[#1A1D26] dark:text-[#F1F3F5] truncate">
+                  {displayName}
+                </span>
               )}
             </div>
+
             {!collapsed && (
-              <button
-                type="button"
-                onClick={onSignOut}
-                title={labels.signOut}
-                aria-label={labels.signOut}
-                className="p-1.5 rounded-lg text-[#666474] dark:text-[#9492A2] hover:bg-red-500/10 hover:text-red-500 transition-colors duration-150 shrink-0"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  title={labels.signOut}
+                  aria-label={labels.signOut}
+                  className="opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto focus:opacity-100 focus:pointer-events-auto p-1.5 rounded-full text-[#6B7280] dark:text-[#9AA0A6] hover:text-red-400 transition-all"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenSettings();
+                    onCloseMobile();
+                  }}
+                  title={labels.settings}
+                  aria-label={labels.settings}
+                  className="p-1.5 rounded-full text-[#5A6375] dark:text-[#C5C8CE] hover:bg-black/5 dark:hover:bg-white/[0.08] hover:text-[#1A1D26] dark:hover:text-white transition-colors"
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+              </div>
             )}
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenAuth();
-              onCloseMobile();
-            }}
-            title={collapsed ? labels.signIn : undefined}
-            className={`w-full flex items-center ${
-              collapsed ? 'justify-center px-2' : 'px-2.5'
-            } gap-2.5 py-2 rounded-[10px] text-[13px] font-medium border border-[#E6E5EE] dark:border-[#24242E] bg-white dark:bg-[#16161B] text-[#14131A] dark:text-[#F2F2F6] hover:border-[#7C52DC]/60 dark:hover:border-[#9670F5]/60 transition-colors duration-150`}
+          <div
+            className={`flex items-center ${
+              collapsed ? 'justify-center' : 'justify-between'
+            } gap-2 px-1 py-1`}
           >
-            <LogIn className="w-4 h-4 shrink-0 text-[#7C52DC] dark:text-[#9670F5]" />
-            {!collapsed && <span>{labels.signIn}</span>}
-          </button>
+            <button
+              type="button"
+              onClick={() => {
+                onOpenAuth();
+                onCloseMobile();
+              }}
+              title={collapsed ? labels.signIn : undefined}
+              className="flex items-center gap-2.5 min-w-0 text-[13.5px] font-medium text-[#1A1D26] dark:text-[#F1F3F5] hover:opacity-85 transition-opacity"
+            >
+              <div className="w-7 h-7 rounded-full bg-[#9334E6] text-white flex items-center justify-center shrink-0">
+                <LogIn className="w-3.5 h-3.5" />
+              </div>
+              {!collapsed && <span className="truncate">{labels.signIn}</span>}
+            </button>
+            {!collapsed && (
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenSettings();
+                  onCloseMobile();
+                }}
+                title={labels.settings}
+                aria-label={labels.settings}
+                className="p-1.5 rounded-full text-[#5A6375] dark:text-[#C5C8CE] hover:bg-black/5 dark:hover:bg-white/[0.08] transition-colors"
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>
@@ -585,7 +597,7 @@ export function Sidebar({
     <>
       <aside
         className={`hidden lg:block shrink-0 transition-all duration-200 ${
-          collapsed ? 'w-[60px]' : 'w-[256px]'
+          collapsed ? 'w-[64px]' : 'w-[260px]'
         }`}
       >
         {sidebarContent}
@@ -593,7 +605,7 @@ export function Sidebar({
 
       {mobileOpen && (
         <div className="fixed inset-0 z-40 lg:hidden flex">
-          <div className="fixed inset-0 bg-black/50 backdrop-blur-[2px]" onClick={onCloseMobile} />
+          <div className="fixed inset-0 bg-black/55 backdrop-blur-[2px]" onClick={onCloseMobile} />
           <div className="relative w-[272px] max-w-[85vw] h-full z-10 shadow-2xl">
             {sidebarContent}
           </div>

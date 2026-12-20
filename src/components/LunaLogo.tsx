@@ -31,10 +31,10 @@ export function LunaLogo({
           <>
             <span
               aria-hidden="true"
-              className="luna-opening-aura absolute -inset-1.5 rounded-full blur-md pointer-events-none"
+              className="luna-opening-aura absolute -inset-2 rounded-full blur-lg pointer-events-none"
               style={{
                 background:
-                  'radial-gradient(circle, rgba(124, 82, 220, 0.42) 0%, rgba(164, 131, 248, 0.14) 55%, transparent 75%)',
+                  'radial-gradient(circle, rgba(59, 92, 230, 0.55) 0%, rgba(123, 160, 255, 0.24) 55%, transparent 78%)',
               }}
             />
             <span
@@ -42,7 +42,7 @@ export function LunaLogo({
               className="luna-opening-ring absolute inset-0 rounded-full pointer-events-none"
               style={{
                 background:
-                  'conic-gradient(from 0deg, transparent 0deg, rgba(124, 82, 220, 0.55) 90deg, rgba(164, 131, 248, 0.25) 190deg, transparent 300deg)',
+                  'conic-gradient(from 0deg, transparent 0deg, rgba(123, 160, 255, 0.9) 95deg, rgba(59, 92, 230, 0.45) 195deg, transparent 310deg)',
               }}
             />
           </>
@@ -53,7 +53,7 @@ export function LunaLogo({
             className="luna-answering-ring absolute inset-0 rounded-full pointer-events-none"
             style={{
               background:
-                'conic-gradient(from 0deg, transparent 0deg, rgba(124, 82, 220, 0.95) 115deg, rgba(164, 131, 248, 0.45) 215deg, transparent 325deg)',
+                'conic-gradient(from 0deg, transparent 0deg, rgba(123, 160, 255, 0.95) 115deg, rgba(59, 92, 230, 0.45) 215deg, transparent 325deg)',
             }}
           />
         )}
