@@ -5,7 +5,6 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
-  Code2,
   Compass,
   Copy,
   Download,
@@ -14,7 +13,6 @@ import {
   FileText,
   Film,
   GitBranch,
-  Globe,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -31,10 +29,12 @@ import {
   ThumbsDown,
   ThumbsUp,
   Volume2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { LunaLogo } from './LunaLogo';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { ChatPptWorkflowCard } from './ChatPptWorkflowCard';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { t } from '../i18n/translations';
 import { getLunaModelInfo, LUNA_MODELS } from '../lib/models';
@@ -56,6 +56,7 @@ import type {
   Citation,
   GeneratedChatFile,
   LanguageCode,
+  PptWorkflowProvider,
   ThinkingDepth,
   WorkspaceMode,
 } from '../types/luna';
@@ -78,6 +79,10 @@ interface ChatWorkspaceProps {
   onBranchFromMessage: (message: ChatMessage) => void;
   onExportConversation?: (format: 'md' | 'json') => void;
   onOpenGeneratedInStudio?: (file: GeneratedChatFile) => void;
+  onPptChooseProvider?: (messageId: string, provider: PptWorkflowProvider) => void;
+  onPptApproveScript?: (messageId: string, editedScript: string) => void;
+  onPptRegenerateScript?: (messageId: string, provider: PptWorkflowProvider) => void;
+  onPptUpdateScriptDraft?: (messageId: string, scriptText: string) => void;
   isStreaming: boolean;
   onStopStreaming: () => void;
   language: LanguageCode;
@@ -97,6 +102,10 @@ export function ChatWorkspace({
   onRegenerate,
   onBranchFromMessage,
   onOpenGeneratedInStudio,
+  onPptChooseProvider,
+  onPptApproveScript,
+  onPptRegenerateScript,
+  onPptUpdateScriptDraft,
   isStreaming,
   onStopStreaming,
   language,
@@ -529,8 +538,8 @@ export function ChatWorkspace({
                   <div className="ps-4 pe-1 pb-1 space-y-0.5">
                     {(
                       [
-                        { id: 'coding', label: labels.codingAgent, icon: Code2 },
-                        { id: 'websites', label: labels.websiteBuilder, icon: Globe },
+                        { id: 'humanizer', label: labels.textHumanizer, icon: Wand2 },
+                        { id: 'python', label: labels.pythonCompiler, icon: Terminal },
                         { id: 'files', label: labels.fileAnalysis, icon: FileSearch },
                         { id: 'research', label: labels.deepResearch, icon: Compass },
                       ] as const
@@ -902,6 +911,20 @@ export function ChatWorkspace({
                         content={msg.content}
                         isStreaming={isLastAssistantStreaming}
                       />
+
+                      {msg.pptWorkflow &&
+                        onPptChooseProvider &&
+                        onPptApproveScript &&
+                        onPptRegenerateScript && (
+                          <ChatPptWorkflowCard
+                            messageId={msg.id}
+                            workflow={msg.pptWorkflow}
+                            onChooseProvider={onPptChooseProvider}
+                            onApproveScript={onPptApproveScript}
+                            onRegenerateScript={onPptRegenerateScript}
+                            onUpdateScriptDraft={onPptUpdateScriptDraft}
+                          />
+                        )}
 
                       {msg.generatedFile && (
                         <div className="rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#18181D] p-3.5 space-y-2.5">

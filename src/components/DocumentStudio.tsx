@@ -1,9 +1,38 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileSpreadsheet, FileText, ImagePlus, Loader2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Edit3,
+  Eye,
+  FileSpreadsheet,
+  FileText,
+  Loader2,
+  Upload,
+} from 'lucide-react';
 import { makeSafeId, saveArtifactRecord } from '../lib/firebase';
 import { getLunaModelInfo } from '../lib/models';
-import { detectHideLunaBranding, triggerBlobDownload } from '../lib/exportHelper';
-import type { DocumentSpec, GeneratedArtifact, LanguageCode, SpreadsheetSpec } from '../types/luna';
+import { detectHideLunaBranding } from '../lib/exportHelper';
+import type {
+  DocumentSpec,
+  DocumentTemplateId,
+  GeneratedArtifact,
+  LanguageCode,
+  SpreadsheetSpec,
+} from '../types/luna';
+import {
+  exportDocument,
+  exportSpreadsheet,
+} from '../services/document/documentExporter';
+import {
+  getTemplateConfig,
+  recommendTemplateForPrompt,
+} from '../services/document/documentTemplates';
+import { importDocxFile } from '../services/document/importDocument';
+import { validateAndNormalizeDocument } from '../services/document/documentValidator';
+import { TemplateSelector } from './document/TemplateSelector';
+import { DocumentToolbar } from './document/DocumentToolbar';
+import { DocumentEditor } from './document/DocumentEditor';
+import { DocumentPreview } from './document/DocumentPreview';
 
 interface DocumentStudioProps {
   uid: string | null;
@@ -11,36 +40,6 @@ interface DocumentStudioProps {
   language: LanguageCode;
   artifacts: GeneratedArtifact[];
   initialDoc?: { format: 'pdf' | 'docx'; spec: DocumentSpec; key: number } | null;
-}
-
-async function compressImageToDataUrl(file: File, maxWidth = 1280): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read image file.'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image file.'));
-      img.onload = () => {
-        const scale = img.width > maxWidth ? maxWidth / img.width : 1;
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(String(reader.result || ''));
-          return;
-        }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, w, h);
-        ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/jpeg', 0.86));
-      };
-      img.src = String(reader.result || '');
-    };
-    reader.readAsDataURL(file);
-  });
 }
 
 export function DocumentStudio({
@@ -53,25 +52,48 @@ export function DocumentStudio({
   const [format, setFormat] = useState<'pdf' | 'docx' | 'xlsx'>('pdf');
   const [prompt, setPrompt] = useState('');
   const [pageTarget, setPageTarget] = useState(6);
+  const [selectedTemplate, setSelectedTemplate] = useState<DocumentTemplateId>('business-report');
+  const [templateTouched, setTemplateTouched] = useState(false);
+  const [showTemplates, setShowTemplates] = useState(false);
+  const [workspaceTab, setWorkspaceTab] = useState<'edit' | 'preview'>('preview');
+  const [previewMode, setPreviewMode] = useState<'canvas' | 'pdf'>('canvas');
+
   const [autoDownload, setAutoDownload] = useState(true);
   const [useWebSearch, setUseWebSearch] = useState(true);
   const [hideLunaBranding, setHideLunaBranding] = useState(false);
   const [brandingTouchedManually, setBrandingTouchedManually] = useState(false);
+
   const [docSpec, setDocSpec] = useState<DocumentSpec | null>(null);
   const [docModelUsed, setDocModelUsed] = useState<string>('');
   const [sheetSpec, setSheetSpec] = useState<SpreadsheetSpec | null>(null);
   const [planning, setPlanning] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState<'pdf' | 'docx' | 'xlsx' | null>(null);
   const [error, setError] = useState('');
-  const sectionFileRefs = useRef<Record<number, HTMLInputElement | null>>({});
+  const [notice, setNotice] = useState('');
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const topImportRef = useRef<HTMLInputElement | null>(null);
+
+  const recommendedTemplate = prompt.trim()
+    ? recommendTemplateForPrompt(prompt)
+    : selectedTemplate;
 
   useEffect(() => {
     if (initialDoc) {
       setFormat(initialDoc.format);
-      setDocSpec(initialDoc.spec);
-      setHideLunaBranding(Boolean(initialDoc.spec.hideLunaBranding));
+      const normalized = validateAndNormalizeDocument({
+        ...initialDoc.spec,
+        template: initialDoc.spec.template || recommendedTemplate,
+      });
+      setDocSpec(normalized.document);
+      setSelectedTemplate(normalized.document.template || 'business-report');
+      setTemplateTouched(true);
+      setHideLunaBranding(Boolean(normalized.document.hideLunaBranding));
       setSheetSpec(null);
+      setWarnings(normalized.warnings);
+      setWorkspaceTab('preview');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialDoc?.key]);
 
   useEffect(() => {
@@ -83,89 +105,130 @@ export function DocumentStudio({
     }
   }, [prompt, brandingTouchedManually, hideLunaBranding]);
 
-  const docHistory = artifacts.filter((a) => a.type === 'pdf' || a.type === 'docx' || a.type === 'xlsx');
-
-  const downloadSpec = async (
-    targetFormat: 'pdf' | 'docx' | 'xlsx',
-    docToExport: DocumentSpec | null,
-    sheetToExport: SpreadsheetSpec | null,
-  ) => {
-    setExporting(true);
-    setError('');
-    try {
-      const payloadDoc =
-        docToExport && targetFormat !== 'xlsx'
-          ? {
-              ...docToExport,
-              hideLunaBranding: Boolean(docToExport.hideLunaBranding ?? hideLunaBranding),
-              ...(targetFormat === 'pdf' ? { sources: undefined } : {}),
-            }
-          : docToExport;
-
-      const res = await fetch('/api/documents/export', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          format: targetFormat,
-          document: payloadDoc,
-          spreadsheet: sheetToExport,
-        }),
-      });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({} as { error?: string }));
-        throw new Error(data.error || 'Export failed.');
+  useEffect(() => {
+    if (!templateTouched && prompt.trim().length > 4) {
+      const rec = recommendTemplateForPrompt(prompt);
+      if (rec !== selectedTemplate) {
+        setSelectedTemplate(rec);
       }
-      const blob = await res.blob();
-      const slug = (docToExport?.title || sheetToExport?.title || 'document')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '')
-        .slice(0, 44);
-      triggerBlobDownload(blob, `${slug || 'document'}.${targetFormat}`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Export error.');
-    } finally {
-      setExporting(false);
     }
-  };
+  }, [prompt, templateTouched, selectedTemplate]);
 
-  const handleToggleHideBranding = (checked: boolean) => {
-    setBrandingTouchedManually(true);
-    setHideLunaBranding(checked);
+  const docHistory = artifacts.filter(
+    (a) => a.type === 'pdf' || a.type === 'docx' || a.type === 'xlsx',
+  );
+
+  const handleApplyTemplate = (id: DocumentTemplateId) => {
+    setTemplateTouched(true);
+    setSelectedTemplate(id);
+    const tpl = getTemplateConfig(id);
     if (docSpec) {
-      setDocSpec({ ...docSpec, hideLunaBranding: checked });
+      setDocSpec({
+        ...docSpec,
+        template: id,
+        fontFamily:
+          docSpec.language === 'ar' ? 'arabic' : tpl.defaultFontFamily,
+        fontSize: tpl.defaultFontSize,
+        includeCoverPage: tpl.includeCoverByDefault,
+        includeTableOfContents: tpl.includeTocByDefault,
+        showPageBorders: tpl.showPageBordersByDefault,
+      });
+    }
+    setShowTemplates(false);
+  };
+
+  const handlePatchDoc = (patch: Partial<DocumentSpec>) => {
+    if (!docSpec) return;
+    const next = { ...docSpec, ...patch };
+    if (patch.hideLunaBranding !== undefined) {
+      setBrandingTouchedManually(true);
+      setHideLunaBranding(Boolean(patch.hideLunaBranding));
+    }
+    setDocSpec(next);
+  };
+
+  const handleExportDoc = async (
+    targetFormat: 'pdf' | 'docx',
+    specOverride?: DocumentSpec,
+  ) => {
+    const activeDoc = specOverride || docSpec;
+    if (!activeDoc) return;
+    setExportingFormat(targetFormat);
+    setError('');
+    setNotice('');
+    try {
+      const payload: DocumentSpec = {
+        ...activeDoc,
+        template: activeDoc.template || selectedTemplate,
+        hideLunaBranding: Boolean(activeDoc.hideLunaBranding ?? hideLunaBranding),
+        ...(targetFormat === 'pdf' ? { sources: undefined } : {}),
+      };
+      const result = await exportDocument(targetFormat, payload);
+      setWarnings(result.warnings);
+      setNotice(
+        `Exported ${result.fileName} (${Math.max(1, Math.round(result.sizeBytes / 1024))} KB)`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Export failed.');
+    } finally {
+      setExportingFormat(null);
     }
   };
 
-  const handleSectionImageUpload = async (idx: number, file: File | undefined) => {
-    if (!file || !docSpec) return;
-    if (!/^image\/(png|jpe?g|webp)$/i.test(file.type)) {
-      setError('Please upload a JPEG, PNG, or WebP image.');
-      return;
-    }
+  const handleExportXlsx = async (sheetOverride?: SpreadsheetSpec) => {
+    const activeSheet = sheetOverride || sheetSpec;
+    if (!activeSheet) return;
+    setExportingFormat('xlsx');
+    setError('');
+    setNotice('');
     try {
-      setError('');
-      const dataUrl = await compressImageToDataUrl(file);
-      const next = [...(docSpec.sections || [])];
-      const sec = next[idx];
-      next[idx] = {
-        ...sec,
-        image: {
-          dataUrl,
-          caption: sec.image?.caption || sec.heading || docSpec.title,
-        },
-      };
-      setDocSpec({ ...docSpec, sections: next });
+      const result = await exportSpreadsheet(activeSheet);
+      setNotice(
+        `Exported ${result.fileName} (${Math.max(1, Math.round(result.sizeBytes / 1024))} KB)`,
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load image.');
+      setError(err instanceof Error ? err.message : 'Excel export failed.');
+    } finally {
+      setExportingFormat(null);
+    }
+  };
+
+  const handleImportDocx = async (file: File) => {
+    setImporting(true);
+    setError('');
+    setNotice('');
+    try {
+      const imported = await importDocxFile(file);
+      const normalized = validateAndNormalizeDocument(imported);
+      if (!normalized.valid) {
+        throw new Error(normalized.errors.join(' '));
+      }
+      setFormat('docx');
+      setDocSpec(normalized.document);
+      setSheetSpec(null);
+      setSelectedTemplate(normalized.document.template || 'business-report');
+      setTemplateTouched(true);
+      setWarnings(normalized.warnings);
+      setWorkspaceTab('edit');
+      setNotice(
+        `Imported "${file.name}" (${normalized.document.sections.length} section${normalized.document.sections.length === 1 ? '' : 's'})`,
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not import Word document.');
+    } finally {
+      setImporting(false);
     }
   };
 
   const handleGenerate = async () => {
     if (!prompt.trim() || planning) return;
     setError('');
+    setNotice('');
+    setWarnings([]);
     setPlanning(true);
     const shouldHideBrand = hideLunaBranding || detectHideLunaBranding(prompt);
+    const chosenTemplate = templateTouched ? selectedTemplate : recommendTemplateForPrompt(prompt);
+    const tpl = getTemplateConfig(chosenTemplate);
     try {
       const res = await fetch('/api/documents/plan', {
         method: 'POST',
@@ -177,6 +240,10 @@ export function DocumentStudio({
           pageTarget,
           useWebSearch,
           hideLunaBranding: shouldHideBrand,
+          template: chosenTemplate,
+          pageSize: tpl.defaultPageSize,
+          fontFamily: tpl.defaultFontFamily,
+          fontSize: tpl.defaultFontSize,
         }),
       });
       const data = await res.json().catch(() => ({} as Record<string, unknown>));
@@ -187,20 +254,42 @@ export function DocumentStudio({
         setSheetSpec(sheet);
         setDocSpec(null);
         if (autoDownload) {
-          await downloadSpec('xlsx', null, sheet);
+          await handleExportXlsx(sheet);
         }
       } else {
-        const doc = data.document as DocumentSpec;
-        doc.hideLunaBranding = shouldHideBrand || Boolean(doc.hideLunaBranding);
-        if (format === 'pdf') {
-          delete doc.sources;
+        const rawDoc = data.document as DocumentSpec;
+        const docWithMeta: DocumentSpec = {
+          ...rawDoc,
+          template: rawDoc.template || chosenTemplate,
+          pageSize: rawDoc.pageSize || tpl.defaultPageSize,
+          fontFamily:
+            rawDoc.language === 'ar'
+              ? 'arabic'
+              : rawDoc.fontFamily || tpl.defaultFontFamily,
+          fontSize: rawDoc.fontSize || tpl.defaultFontSize,
+          includeCoverPage: rawDoc.includeCoverPage ?? tpl.includeCoverByDefault,
+          includeTableOfContents:
+            rawDoc.includeTableOfContents ?? tpl.includeTocByDefault,
+          showPageBorders: rawDoc.showPageBorders ?? tpl.showPageBordersByDefault,
+          hideLunaBranding: shouldHideBrand || Boolean(rawDoc.hideLunaBranding),
+          ...(format === 'pdf' ? { sources: undefined } : {}),
+        };
+        const validated = validateAndNormalizeDocument(docWithMeta);
+        if (!validated.valid) {
+          throw new Error(validated.errors.join(' '));
         }
-        setHideLunaBranding(Boolean(doc.hideLunaBranding));
-        setDocSpec(doc);
+
+        setSelectedTemplate(validated.document.template || chosenTemplate);
+        setHideLunaBranding(Boolean(validated.document.hideLunaBranding));
+        setDocSpec(validated.document);
         setDocModelUsed(typeof data.modelUsed === 'string' ? data.modelUsed : '');
         setSheetSpec(null);
+        setWarnings(validated.warnings);
+        setWorkspaceTab('preview');
+        setPreviewMode('canvas');
+
         if (autoDownload) {
-          await downloadSpec(format, doc, null);
+          await handleExportDoc(format, validated.document);
         }
       }
 
@@ -218,7 +307,10 @@ export function DocumentStudio({
               (data.document as DocumentSpec | undefined)?.executiveSummary ||
               `${format.toUpperCase()} document generated`
             ).slice(0, 400),
-            metadata: format === 'xlsx' ? { spreadsheet: data.spreadsheet } : { document: data.document },
+            metadata:
+              format === 'xlsx'
+                ? { spreadsheet: data.spreadsheet }
+                : { document: data.document },
           },
           uid,
         ).catch(() => {});
@@ -230,24 +322,47 @@ export function DocumentStudio({
     }
   };
 
-  const handleDownload = async () => {
-    await downloadSpec(format, docSpec, sheetSpec);
-  };
-
-  const isBrandHidden = Boolean(docSpec ? docSpec.hideLunaBranding : hideLunaBranding);
+  const activeTemplateCfg = getTemplateConfig(docSpec?.template || selectedTemplate);
 
   return (
     <div className="h-full overflow-y-auto px-4 sm:px-6 py-6 bg-[#F8FAFC] dark:bg-[#0E1016]">
-      <div className="max-w-5xl mx-auto space-y-6">
-        <div>
-          <h1 className="font-display text-xl sm:text-2xl font-semibold tracking-tight text-[#0F172A] dark:text-[#F1F5F9]">
-            Document Studio
-          </h1>
-          <p className="mt-1 text-sm text-[#64748B] dark:text-[#94A3B8]">
-            Create clean editorial PDF reports, editable Word documents with real photos, and Excel workbooks with formulas.
-          </p>
+      <div className="max-w-6xl mx-auto space-y-5">
+        {/* Studio Header */}
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h1 className="font-display text-xl sm:text-2xl font-semibold tracking-tight text-[#0F172A] dark:text-[#F1F5F9]">
+              Document Studio
+            </h1>
+            <p className="mt-1 text-sm text-[#64748B] dark:text-[#94A3B8]">
+              Generate editable Word (.docx) documents, print-ready PDFs with Arabic RTL & templates, and Excel workbooks.
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <input
+              ref={topImportRef}
+              type="file"
+              accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void handleImportDocx(file);
+              }}
+            />
+            <button
+              type="button"
+              onClick={() => topImportRef.current?.click()}
+              disabled={importing}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E2E8F0] dark:border-[#2A3042] bg-white dark:bg-[#141720] text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9] hover:border-[#2563EB] hover:text-[#2563EB] transition-colors disabled:opacity-50"
+            >
+              {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+              <span>Import .DOCX</span>
+            </button>
+          </div>
         </div>
 
+        {/* Prompt Composer Card */}
         <div className="rounded-2xl border border-[#E2E8F0] dark:border-[#242938] bg-white dark:bg-[#141720] p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] dark:bg-[#1C202B] rounded-xl border border-[#E2E8F0]/70 dark:border-[#2A3042]">
@@ -274,20 +389,41 @@ export function DocumentStudio({
             </div>
 
             {format !== 'xlsx' && (
-              <div className="flex items-center gap-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
-                <span>Depth:</span>
-                <select
-                  value={pageTarget}
-                  onChange={(e) => setPageTarget(Number(e.target.value))}
-                  className="px-2.5 py-1.5 rounded-[10px] border border-[#E2E8F0] dark:border-[#2A3042] bg-white dark:bg-[#0E1016] text-[#0F172A] dark:text-[#F1F5F9] focus:outline-none focus:border-[#2563EB]"
+              <div className="flex flex-wrap items-center gap-3 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                <button
+                  type="button"
+                  onClick={() => setShowTemplates((v) => !v)}
+                  className="px-2.5 py-1.5 rounded-[10px] border border-[#E2E8F0] dark:border-[#2A3042] bg-white dark:bg-[#0E1016] text-[#0F172A] dark:text-[#F1F5F9] hover:border-[#2563EB] transition-colors"
                 >
-                  <option value={5}>Concise (4–6 pages)</option>
-                  <option value={8}>Standard (8–12 pages)</option>
-                  <option value={14}>Comprehensive (15–20 pages)</option>
-                </select>
+                  Template: <span className="font-semibold text-[#2563EB]">{activeTemplateCfg.shortName}</span>
+                </button>
+                <div className="flex items-center gap-1.5">
+                  <span>Depth:</span>
+                  <select
+                    value={pageTarget}
+                    onChange={(e) => setPageTarget(Number(e.target.value))}
+                    className="px-2.5 py-1.5 rounded-[10px] border border-[#E2E8F0] dark:border-[#2A3042] bg-white dark:bg-[#0E1016] text-[#0F172A] dark:text-[#F1F5F9] focus:outline-none focus:border-[#2563EB]"
+                  >
+                    <option value={4}>Concise (3–5 pages)</option>
+                    <option value={7}>Standard (6–10 pages)</option>
+                    <option value={12}>Comprehensive (12–18 pages)</option>
+                  </select>
+                </div>
               </div>
             )}
           </div>
+
+          {/* Expandable 10-Template Picker */}
+          {format !== 'xlsx' && showTemplates && (
+            <div className="pt-1 pb-2 border-b border-[#E2E8F0] dark:border-[#242938]">
+              <TemplateSelector
+                selectedId={docSpec?.template || selectedTemplate}
+                recommendedId={recommendedTemplate}
+                onSelect={handleApplyTemplate}
+                onClose={() => setShowTemplates(false)}
+              />
+            </div>
+          )}
 
           <textarea
             value={prompt}
@@ -296,7 +432,7 @@ export function DocumentStudio({
             placeholder={
               format === 'xlsx'
                 ? 'e.g. Create a 2026 SaaS financial model with monthly revenue, CAC, churn, and department expenses across 3 sheets.'
-                : 'e.g. Create a report about renewable energy grid storage technologies, economics, and 2030 forecast without LUNA header.'
+                : 'e.g. Write a structured business report on renewable energy grid storage, or an academic assignment, research paper, or Arabic CV...'
             }
             className="w-full p-3.5 rounded-xl border border-[#E2E8F0] dark:border-[#2A3042] bg-[#F8FAFC] dark:bg-[#0E1016] text-sm text-[#0F172A] dark:text-[#F1F5F9] placeholder:text-[#64748B] focus:outline-none focus:border-[#2563EB] transition-colors duration-150"
           />
@@ -304,14 +440,18 @@ export function DocumentStudio({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-1.5">
               {[
-                'Renewable energy 2030 report',
-                'Enterprise AI adoption proposal',
-                'Quarterly SaaS financial model',
+                'Renewable energy 2030 business report',
+                'Academic essay on climate adaptation',
+                'Software engineer professional CV',
+                'تقرير احترافي عن الطاقة المتجددة',
               ].map((preset) => (
                 <button
                   key={preset}
                   type="button"
-                  onClick={() => setPrompt(preset)}
+                  onClick={() => {
+                    setTemplateTouched(false);
+                    setPrompt(preset);
+                  }}
                   className="px-2.5 py-1 rounded-[10px] border border-[#E2E8F0] dark:border-[#2A3042] bg-white dark:bg-[#0E1016] text-xs text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9] hover:border-[#2563EB]/50 transition-colors duration-150"
                 >
                   {preset}
@@ -325,7 +465,11 @@ export function DocumentStudio({
                   <input
                     type="checkbox"
                     checked={hideLunaBranding}
-                    onChange={(e) => handleToggleHideBranding(e.target.checked)}
+                    onChange={(e) => {
+                      setBrandingTouchedManually(true);
+                      setHideLunaBranding(e.target.checked);
+                      if (docSpec) setDocSpec({ ...docSpec, hideLunaBranding: e.target.checked });
+                    }}
                     className="accent-[#2563EB]"
                   />
                   <span>Hide LUNA header</span>
@@ -366,15 +510,31 @@ export function DocumentStudio({
                       : 'Generating...'
                     : autoDownload
                       ? `Generate .${format.toUpperCase()}`
-                      : 'Generate Preview'}
+                      : 'Generate Document'}
                 </span>
               </button>
             </div>
           </div>
 
           {error && (
-            <div className="text-xs text-red-500 bg-red-500/10 border border-red-500/20 rounded-xl p-3">
-              {error}
+            <div className="flex items-start gap-2 text-xs text-red-600 dark:text-red-400 bg-red-500/10 border border-red-500/20 rounded-xl p-3">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          {notice && !error && (
+            <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 rounded-xl p-2.5">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>{notice}</span>
+            </div>
+          )}
+
+          {warnings.length > 0 && (
+            <div className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-xl p-2.5 space-y-0.5">
+              {warnings.slice(0, 4).map((w, i) => (
+                <div key={i}>• {w}</div>
+              ))}
             </div>
           )}
         </div>
@@ -399,245 +559,105 @@ export function DocumentStudio({
 
         {/* Empty State */}
         {!planning && !docSpec && !sheetSpec && docHistory.length === 0 && (
-          <div className="rounded-2xl border border-dashed border-[#CBD5E1] dark:border-[#2A3042] bg-white/60 dark:bg-[#141720]/50 px-6 py-10 text-center space-y-1.5">
-            <FileText className="w-6 h-6 mx-auto text-[#2563EB] opacity-85" />
-            <div className="text-sm font-medium text-[#0F172A] dark:text-[#F1F5F9]">
-              No document generated yet
+          <div className="rounded-2xl border border-dashed border-[#CBD5E1] dark:border-[#2A3042] bg-white/60 dark:bg-[#141720]/50 px-6 py-8 space-y-6">
+            <div className="text-center space-y-1.5">
+              <FileText className="w-6 h-6 mx-auto text-[#2563EB] opacity-85" />
+              <div className="text-sm font-medium text-[#0F172A] dark:text-[#F1F5F9]">
+                Pick a template or describe your document
+              </div>
+              <p className="text-xs text-[#64748B] dark:text-[#94A3B8] max-w-lg mx-auto">
+                Build real editable Word files (.docx) and print-ready PDFs with embedded fonts, repeating tables, topic-matched photos, TOC, headers/footers, and Arabic RTL layout.
+              </p>
             </div>
-            <p className="text-xs text-[#64748B] dark:text-[#94A3B8] max-w-md mx-auto">
-              Choose PDF, Word, or Excel above. Real topic-matched photos are automatically embedded into both PDF and Word files, and you can hide the top LUNA header anytime.
-            </p>
+            <TemplateSelector
+              compact
+              selectedId={selectedTemplate}
+              recommendedId={recommendedTemplate}
+              onSelect={(id) => {
+                setTemplateTouched(true);
+                setSelectedTemplate(id);
+              }}
+            />
           </div>
         )}
 
-        {/* Clean Editorial Live Preview (Gemini / ChatGPT Canvas Style) */}
+        {/* Active Document Workspace (Toolbar + Editor / Preview) */}
         {docSpec && (
           <div className="rounded-2xl border border-[#E2E8F0] dark:border-[#242938] bg-white dark:bg-[#141720] overflow-hidden shadow-sm">
-            <div className="h-1.5 w-full bg-[#2563EB]" />
+            <div
+              className="h-1.5 w-full"
+              style={{ backgroundColor: `#${activeTemplateCfg.accentColor}` }}
+            />
 
-            <div className="p-6 sm:p-8 space-y-6">
-              {/* Header Bar */}
-              <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-[#E2E8F0] dark:border-[#242938]">
-                <div className="flex-1 min-w-[240px] space-y-2">
-                  <div className="flex flex-wrap items-center gap-2 text-[11px] font-semibold tracking-wider uppercase text-[#2563EB]">
-                    {!isBrandHidden && (
-                      <>
-                        <span className="text-[#1E3A8A] dark:text-[#93C5FD]">LUNA AI</span>
-                        <span className="text-[#CBD5E1] dark:text-[#334155]">·</span>
-                      </>
-                    )}
-                    <span>{docSpec.docType || 'Report'}</span>
-                  </div>
-                  <input
-                    type="text"
-                    value={docSpec.title}
-                    onChange={(e) => setDocSpec({ ...docSpec, title: e.target.value })}
-                    className="w-full font-display text-2xl font-bold tracking-tight bg-transparent text-[#0F172A] dark:text-[#F8FAFC] focus:outline-none focus:border-b focus:border-[#2563EB]"
-                  />
-                  {docSpec.subtitle && (
-                    <input
-                      type="text"
-                      value={docSpec.subtitle}
-                      onChange={(e) => setDocSpec({ ...docSpec, subtitle: e.target.value })}
-                      className="w-full text-sm bg-transparent text-[#475569] dark:text-[#94A3B8] focus:outline-none focus:border-b focus:border-[#2563EB]"
-                    />
-                  )}
-                  <div className="flex flex-wrap items-center gap-3 pt-1">
-                    {docModelUsed && !isBrandHidden && (
-                      <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                        Drafted with {getLunaModelInfo(docModelUsed).engineName}
-                      </span>
-                    )}
-                    <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1] cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={isBrandHidden}
-                        onChange={(e) => handleToggleHideBranding(e.target.checked)}
-                        className="accent-[#2563EB]"
-                      />
-                      <span>Remove LUNA header & footer</span>
-                    </label>
-                  </div>
+            <div className="p-4 sm:p-6 space-y-4">
+              <DocumentToolbar
+                docSpec={docSpec}
+                exportingFormat={
+                  exportingFormat === 'pdf' || exportingFormat === 'docx'
+                    ? exportingFormat
+                    : null
+                }
+                importing={importing}
+                regenerating={planning}
+                showTemplates={showTemplates}
+                onToggleTemplates={() => setShowTemplates((v) => !v)}
+                onChangeSpec={handlePatchDoc}
+                onSelectTemplate={handleApplyTemplate}
+                onImportDocx={(file) => void handleImportDocx(file)}
+                onExport={(fmt) => void handleExportDoc(fmt)}
+                onRegenerate={prompt.trim() ? () => void handleGenerate() : undefined}
+                canRegenerate={Boolean(prompt.trim())}
+              />
+
+              {/* Mode Tabs: Edit / Preview */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F1F5F9] dark:bg-[#1C202B] border border-[#E2E8F0] dark:border-[#2A3042]">
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceTab('preview')}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                      workspaceTab === 'preview'
+                        ? 'bg-[#2563EB] text-white'
+                        : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                    <span>Preview</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceTab('edit')}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                      workspaceTab === 'edit'
+                        ? 'bg-[#2563EB] text-white'
+                        : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9]'
+                    }`}
+                  >
+                    <Edit3 className="w-3.5 h-3.5" />
+                    <span>Edit Content</span>
+                  </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleDownload}
-                  disabled={exporting}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold disabled:opacity-50 transition-colors duration-150 shrink-0"
-                >
-                  {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                  <span>Download .{format.toUpperCase()}</span>
-                </button>
+                {docModelUsed && !docSpec.hideLunaBranding && (
+                  <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
+                    Drafted with {getLunaModelInfo(docModelUsed).engineName} · {docSpec.sections.length} section{docSpec.sections.length === 1 ? '' : 's'}
+                  </span>
+                )}
               </div>
 
-              {/* Executive Summary Callout Card */}
-              {docSpec.executiveSummary && (
-                <div className="rounded-xl bg-[#EFF6FF] dark:bg-[#172033] border border-[#DBEAFE] dark:border-[#263554] border-s-4 border-s-[#2563EB] p-4 space-y-1.5">
-                  <div className="text-xs font-semibold text-[#1E3A8A] dark:text-[#93C5FD]">
-                    Executive Summary
-                  </div>
-                  <textarea
-                    value={docSpec.executiveSummary}
-                    onChange={(e) => setDocSpec({ ...docSpec, executiveSummary: e.target.value })}
-                    rows={3}
-                    className="w-full bg-transparent text-sm leading-relaxed text-[#0F172A] dark:text-[#E2E8F0] focus:outline-none resize-y"
-                  />
-                </div>
+              {workspaceTab === 'edit' ? (
+                <DocumentEditor
+                  docSpec={docSpec}
+                  onChange={setDocSpec}
+                  onError={setError}
+                />
+              ) : (
+                <DocumentPreview
+                  docSpec={docSpec}
+                  activeTab={previewMode}
+                  onTabChange={setPreviewMode}
+                />
               )}
-
-              {/* Sections */}
-              <div className="space-y-6">
-                {(docSpec.sections || []).map((sec, idx) => {
-                  const previewSrc = sec.image?.dataUrl || sec.image?.thumbnailUrl || sec.image?.imageUrl;
-                  return (
-                    <div
-                      key={idx}
-                      className="rounded-xl border border-[#E2E8F0] dark:border-[#242938] p-5 space-y-3 bg-white dark:bg-[#0E1016]/40"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex-1 min-w-0">
-                          <div className="text-[10px] font-bold tracking-wider uppercase text-[#2563EB]">
-                            Section {String(idx + 1).padStart(2, '0')}
-                          </div>
-                          <input
-                            type="text"
-                            value={sec.heading || ''}
-                            onChange={(e) => {
-                              const next = [...(docSpec.sections || [])];
-                              next[idx] = { ...sec, heading: e.target.value };
-                              setDocSpec({ ...docSpec, sections: next });
-                            }}
-                            className="w-full font-display text-lg font-semibold bg-transparent text-[#0F172A] dark:text-[#F1F5F9] focus:outline-none"
-                          />
-                        </div>
-
-                        <div className="shrink-0">
-                          <input
-                            ref={(el) => {
-                              sectionFileRefs.current[idx] = el;
-                            }}
-                            type="file"
-                            accept="image/png,image/jpeg,image/webp"
-                            className="hidden"
-                            onChange={(e) => {
-                              const file = e.target.files?.[0];
-                              e.target.value = '';
-                              void handleSectionImageUpload(idx, file);
-                            }}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => sectionFileRefs.current[idx]?.click()}
-                            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A3042] text-[11px] font-medium text-[#475569] dark:text-[#CBD5E1] hover:border-[#2563EB] hover:text-[#2563EB] transition-colors"
-                          >
-                            <ImagePlus className="w-3.5 h-3.5" />
-                            <span>{previewSrc ? 'Replace Photo' : 'Add Photo'}</span>
-                          </button>
-                        </div>
-                      </div>
-
-                      <textarea
-                        value={sec.body || ''}
-                        onChange={(e) => {
-                          const next = [...(docSpec.sections || [])];
-                          next[idx] = { ...sec, body: e.target.value };
-                          setDocSpec({ ...docSpec, sections: next });
-                        }}
-                        rows={3}
-                        className="w-full bg-transparent text-sm leading-relaxed text-[#334155] dark:text-[#CBD5E1] focus:outline-none resize-y"
-                      />
-
-                      {Array.isArray(sec.bullets) && sec.bullets.length > 0 && (
-                        <ul className="list-disc ps-5 space-y-1 text-xs sm:text-[13px] text-[#334155] dark:text-[#CBD5E1]">
-                          {sec.bullets.map((b, bi) => (
-                            <li key={bi} className="break-words">
-                              {b}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-
-                      {/* Real Image Preview for BOTH PDF and Word (.docx) */}
-                      {previewSrc && (
-                        <figure className="rounded-xl border border-[#E2E8F0] dark:border-[#242938] bg-[#F8FAFC] dark:bg-[#141720] p-2.5 space-y-2 relative group max-w-lg">
-                          <button
-                            type="button"
-                            title="Remove photo"
-                            onClick={() => {
-                              const next = [...(docSpec.sections || [])];
-                              next[idx] = { ...sec, image: undefined };
-                              setDocSpec({ ...docSpec, sections: next });
-                            }}
-                            className="absolute top-3.5 right-3.5 w-6 h-6 rounded-full bg-black/70 text-white flex items-center justify-center opacity-85 hover:opacity-100"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
-                          <img
-                            src={previewSrc}
-                            alt={sec.image?.caption || sec.heading}
-                            onError={(e) => {
-                              const el = e.currentTarget;
-                              if (sec.image?.imageUrl && el.src !== sec.image.imageUrl) {
-                                el.src = sec.image.imageUrl;
-                              } else {
-                                el.style.display = 'none';
-                              }
-                            }}
-                            className="w-full max-h-60 object-cover rounded-lg"
-                          />
-                          <input
-                            type="text"
-                            value={sec.image?.caption || ''}
-                            placeholder="Photo caption..."
-                            onChange={(e) => {
-                              const next = [...(docSpec.sections || [])];
-                              next[idx] = {
-                                ...sec,
-                                image: { ...(sec.image || {}), caption: e.target.value },
-                              };
-                              setDocSpec({ ...docSpec, sections: next });
-                            }}
-                            className="w-full text-center text-xs italic text-[#64748B] dark:text-[#94A3B8] bg-transparent focus:outline-none focus:text-[#0F172A] dark:focus:text-[#F1F5F9]"
-                          />
-                        </figure>
-                      )}
-
-                      {sec.table && (sec.table.headers || []).length > 0 && (
-                        <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] dark:border-[#242938]">
-                          <table className="w-full text-xs">
-                            <thead className="bg-[#EFF6FF] dark:bg-[#172033] text-[#1E3A8A] dark:text-[#93C5FD] border-b border-[#2563EB]/40">
-                              <tr>
-                                {(sec.table.headers || []).map((h, hi) => (
-                                  <th key={hi} className="px-3 py-2.5 text-start font-semibold">
-                                    {h}
-                                  </th>
-                                ))}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {(sec.table.rows || []).map((row, ri) => (
-                                <tr
-                                  key={ri}
-                                  className={`border-t border-[#E2E8F0] dark:border-[#242938] ${
-                                    ri % 2 === 1 ? 'bg-[#F8FAFC] dark:bg-[#141720]/70' : ''
-                                  }`}
-                                >
-                                  {(Array.isArray(row) ? row : []).map((cell, ci) => (
-                                    <td key={ci} className="px-3 py-2 tabular-nums text-[#334155] dark:text-[#CBD5E1]">
-                                      {cell}
-                                    </td>
-                                  ))}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
             </div>
           </div>
         )}
@@ -656,11 +676,15 @@ export function DocumentStudio({
               </div>
               <button
                 type="button"
-                onClick={handleDownload}
-                disabled={exporting}
+                onClick={() => void handleExportXlsx()}
+                disabled={Boolean(exportingFormat)}
                 className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold disabled:opacity-50 transition-colors duration-150"
               >
-                {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5" />}
+                {exportingFormat === 'xlsx' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                )}
                 <span>Download .XLSX</span>
               </button>
             </div>
@@ -704,6 +728,7 @@ export function DocumentStudio({
           </div>
         )}
 
+        {/* Artifact History */}
         {docHistory.length > 0 && (
           <div className="space-y-2.5">
             <h3 className="text-xs font-semibold text-[#64748B] dark:text-[#94A3B8]">
@@ -715,6 +740,8 @@ export function DocumentStudio({
                   key={item.id}
                   type="button"
                   onClick={() => {
+                    setError('');
+                    setNotice('');
                     if (item.type === 'xlsx' && item.metadata.spreadsheet) {
                       const rawSheet = item.metadata.spreadsheet as SpreadsheetSpec;
                       setFormat('xlsx');
@@ -723,30 +750,39 @@ export function DocumentStudio({
                         sheets: (rawSheet.sheets || []).map((s) => ({
                           ...s,
                           rows: (s.rows || []).map((r) =>
-                            Array.isArray(r) ? r : ((r as unknown as { cells?: Array<string | number> }).cells || []),
+                            Array.isArray(r)
+                              ? r
+                              : (r as unknown as { cells?: Array<string | number> }).cells || [],
                           ),
                         })),
                       });
                       setDocSpec(null);
                     } else if (item.metadata.document) {
                       const rawDoc = item.metadata.document as DocumentSpec;
-                      setFormat(item.type as 'pdf' | 'docx');
-                      setHideLunaBranding(Boolean(rawDoc.hideLunaBranding));
-                      setDocSpec({
+                      const normalized = validateAndNormalizeDocument({
                         ...rawDoc,
                         sections: (rawDoc.sections || []).map((sec) => ({
                           ...sec,
                           table: sec.table
                             ? {
+                                ...sec.table,
                                 headers: sec.table.headers || [],
                                 rows: (sec.table.rows || []).map((r) =>
-                                  Array.isArray(r) ? r : ((r as unknown as { cells?: string[] }).cells || []),
+                                  Array.isArray(r)
+                                    ? r
+                                    : (r as unknown as { cells?: string[] }).cells || [],
                                 ),
                               }
                             : undefined,
                         })),
                       });
+                      setFormat(item.type as 'pdf' | 'docx');
+                      setHideLunaBranding(Boolean(normalized.document.hideLunaBranding));
+                      setSelectedTemplate(normalized.document.template || 'business-report');
+                      setDocSpec(normalized.document);
+                      setWarnings(normalized.warnings);
                       setSheetSpec(null);
+                      setWorkspaceTab('preview');
                     }
                   }}
                   className="text-start p-3.5 rounded-xl border border-[#E2E8F0] dark:border-[#242938] bg-white dark:bg-[#141720] hover:border-[#2563EB] transition-colors duration-150"

@@ -5,6 +5,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { Type } from '@google/genai';
+import swaggerUi from 'swagger-ui-express';
+import apiV1Router from './server/apiV1.ts';
+import { openApiSpec } from './server/openapi.ts';
 import {
   detectPromptLanguage,
   formatGeminiError,
@@ -13,25 +16,15 @@ import {
   getDetectedAiEnvSummary,
   getGeminiApiKeys,
   getGroqApiKeys,
-  getOpenAiApiKeys,
   hasActiveGroqKey,
-  hasActiveOpenAiKey,
   hasUsableGeminiKey,
   hasUsableGroqKey,
-  hasUsableOpenAiKey,
   parseGeminiJson,
   resolveModel,
   runWithGeminiKeyRotation,
   streamUnifiedText,
   SUPPORTED_MODELS,
 } from './server/gemini.ts';
-import {
-  callOpenAiTranscribe,
-  callOpenAiTts,
-  getLastOpenAiErrorDetail,
-  getOpenAiFailureCategory,
-  getUsableOpenAiKeys,
-} from './server/openai.ts';
 import {
   callGroqTranscribe,
   fetchGroqModelIds,
@@ -51,7 +44,6 @@ import {
   requireAuth,
   type AuthenticatedRequest,
 } from './server/auth.ts';
-import { executeInSandbox } from './server/sandbox.ts';
 import { extractStructuredFileText } from './server/fileParser.ts';
 import {
   generateDocxBuffer,
@@ -72,18 +64,6 @@ import {
   SLIDESPEAK_ALLOWED_TEMPLATES,
   SLIDESPEAK_ALLOWED_TONES,
 } from './src/lib/slidespeak.ts';
-import {
-  checkDomainDns,
-  getSlugByCustomDomain,
-  isValidDomainName,
-  isValidSiteSlug,
-  normalizeCustomDomain,
-  normalizeSiteSlug,
-  removeHostedSiteCache,
-  serveHostedSiteRequest,
-  upsertHostedSiteCache,
-  type HostedSiteFile,
-} from './server/websiteHosting.ts';
 
 const PORT = 3000;
 const app = express();
@@ -100,13 +80,23 @@ const apiLimiter = rateLimit({
 });
 app.use('/api', apiLimiter);
 
+// Versioned REST API v1 + OpenAPI 3.1 Specification + Swagger UI
+app.get('/api/openapi.json', (_req, res) => {
+  res.json(openApiSpec);
+});
+app.use(
+  '/api/docs',
+  swaggerUi.serve,
+  swaggerUi.setup(openApiSpec, {
+    customSiteTitle: 'LUNA AI Platform API Docs',
+  }),
+);
+app.use('/api/v1', apiV1Router);
+
 // Health & model roster
 app.get('/api/health', async (req, res) => {
-  const openaiConfigured = hasUsableOpenAiKey();
-  const openaiHealthy = hasActiveOpenAiKey();
   const groqConfigured = hasUsableGroqKey();
   const groqHealthy = hasActiveGroqKey();
-  const totalOpenAiKeys = getOpenAiApiKeys().length;
   const totalGroqKeys = getGroqApiKeys().length;
   const totalGeminiKeys = getGeminiApiKeys().length;
   const groqAvailableModels =
@@ -118,15 +108,11 @@ app.get('/api/health', async (req, res) => {
     service: 'LUNA AI Platform',
     geminiConfigured: hasUsableGeminiKey(),
     geminiKeyCount: totalGeminiKeys,
-    openaiConfigured,
-    openaiKeyCount: totalOpenAiKeys,
-    openaiStatus: openaiHealthy ? 'ok' : getOpenAiFailureCategory(),
     groqConfigured,
     groqKeyCount: totalGroqKeys,
     groqStatus: groqHealthy ? 'ok' : getGroqFailureCategory(),
     ...(groqAvailableModels ? { groqAvailableModels } : {}),
     detectedAiEnvs: getDetectedAiEnvSummary(),
-    ...(openaiHealthy ? {} : { openaiDetail: getLastOpenAiErrorDetail() }),
     ...(groqHealthy ? {} : { groqDetail: getLastGroqErrorDetail() }),
     timestamp: new Date().toISOString(),
     models: SUPPORTED_MODELS,
@@ -572,243 +558,75 @@ app.post('/api/gemini/plan/execute-step', optionalAuth, async (req, res) => {
   }
 });
 
-// Coding Agent (Codex-style multi-file planner & generator)
-app.post('/api/gemini/coding', optionalAuth, async (req, res) => {
+// Text Humanizer (rewrites AI-sounding text into natural, human-written prose)
+app.post('/api/humanizer', optionalAuth, async (req, res) => {
   try {
-    const { prompt, projectName, files, actionMode } = req.body as {
-      prompt?: string;
-      projectName?: string;
-      files?: Array<{ path: string; language: string; content: string }>;
-      actionMode?: 'build' | 'refactor' | 'debug' | 'test' | 'explain';
+    const {
+      text,
+      tone = 'natural',
+      intensity = 'balanced',
+      preserveMeaning = true,
+    } = req.body as {
+      text?: string;
+      tone?: string;
+      intensity?: string;
+      preserveMeaning?: boolean;
     };
 
-    if (!prompt || !prompt.trim()) {
-      res.status(400).json({ error: 'Coding prompt is required.' });
+    const input = (text || '').trim();
+    if (!input) {
+      res.status(400).json({ error: 'Please paste text to humanize.' });
       return;
     }
 
-    const projectContext = Array.isArray(files)
-      ? files
-          .slice(0, 20)
-          .map((f) => `--- FILE: ${f.path} (${f.language}) ---\n${f.content.slice(0, 8000)}`)
-          .join('\n\n')
-      : 'Empty workspace.';
+    const intensityGuide =
+      intensity === 'subtle'
+        ? 'Make light, targeted polish edits while staying close to the original wording and structure.'
+        : intensity === 'strong'
+          ? 'Thoroughly rephrase sentences, vary structure and openings, and make it sound vividly authentic and written from scratch by a human.'
+          : 'Rework stiff phrases, repetitive sentence lengths, and robotic transitions so the text reads smoothly and naturally.';
 
-    const { text } = await generateUnifiedText({
+    const toneGuide: Record<string, string> = {
+      natural: 'natural, clear, conversational-yet-polished human prose',
+      casual: 'relaxed, friendly, everyday conversational language',
+      professional: 'warm, confident, clear workplace communication without corporate jargon',
+      academic: 'thoughtful, rigorous, well-paced scholarly writing without robotic filler',
+      storytelling: 'vivid, engaging, expressive narrative flow with strong rhythm',
+      concise: 'crisp, punchy, direct sentences with zero fluff',
+    };
+
+    const { text: aiText, modelUsed } = await generateUnifiedText({
       primaryModel: getDefaultInternalModel(),
-      contents: `Project: ${projectName || 'LUNA Workspace'}\nMode: ${actionMode || 'build'}\nUser Request: ${prompt.trim()}\n\nCurrent Files:\n${projectContext}`,
-      systemInstruction:
-        'You are LUNA Coding Agent (Codex-style autonomous software engineer). Inspect the project files, create a clear development plan, and generate complete, production-ready code changes. Include runnable JavaScript test/entry files when helpful. Write the plan, summary, and explanations in the exact same language as the user prompt.',
+      systemInstruction: `You are a master human editor. Your job is to transform stiff or AI-generated text into authentic, human-sounding writing.
+Rules:
+1. Automatically write in the EXACT same language as the input text (keep Arabic in natural modern Arabic, English in natural English, etc.).
+2. ${toneGuide[tone] || toneGuide.natural}.
+3. ${intensityGuide}
+4. Eliminate classic AI clichés and robotic connectors (e.g., "delve into", "tapestry", "it is worth noting", "furthermore", "moreover", "in conclusion", "leverage", "crucial role", "testament to", "in today's fast-paced world").
+5. Vary sentence length naturally—mix shorter, direct sentences with longer flowing ones.
+6. ${preserveMeaning ? 'Strictly preserve every fact, statistic, name, link, and core argument.' : 'Keep the core message intact while allowing freer phrasing.'}
+7. Return ONLY valid JSON matching the schema.`,
+      contents: input.slice(0, 14000),
       thinkingLevel: 'LOW',
       jsonMode: true,
       responseSchema: {
         type: Type.OBJECT,
-        required: ['plan', 'summary', 'fileChanges'],
+        required: ['humanizedText', 'changesSummary'],
         properties: {
-          plan: { type: Type.ARRAY, items: { type: Type.STRING } },
-          summary: { type: Type.STRING },
-          gitCommitMessage: { type: Type.STRING },
-          entryPreviewPath: { type: Type.STRING },
-          fileChanges: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                path: { type: Type.STRING },
-                language: { type: Type.STRING },
-                action: { type: Type.STRING },
-                explanation: { type: Type.STRING },
-                content: { type: Type.STRING },
-              },
-            },
-          },
+          humanizedText: { type: Type.STRING },
+          changesSummary: { type: Type.ARRAY, items: { type: Type.STRING } },
         },
       },
     });
 
-    const parsed = parseGeminiJson(text, {
-      plan: [],
-      summary: 'No changes generated.',
-      fileChanges: [],
+    const parsed = parseGeminiJson<{ humanizedText?: string; changesSummary?: string[] }>(aiText, {
+      humanizedText: aiText.trim(),
+      changesSummary: ['Smoothed phrasing and sentence rhythm.'],
     });
-    res.json(parsed);
-  } catch (err) {
-    const formatted = formatGeminiError(err);
-    res.status(formatted.status).json({ error: formatted.message });
-  }
-});
-
-// Isolated Sandbox Execution (Strict Firebase Auth required)
-app.post('/api/sandbox/run', requireAuth, (req: AuthenticatedRequest, res) => {
-  const { code } = req.body as { code?: string };
-  if (!code || typeof code !== 'string') {
-    res.status(400).json({ error: 'JavaScript code string is required.' });
-    return;
-  }
-  const result = executeInSandbox(code);
-  res.json(result);
-});
-
-// Check real DNS status & LUNA slug availability for a desired .com domain
-app.post('/api/websites/domain-check', optionalAuth, async (req, res) => {
-  try {
-    const { domain } = req.body as { domain?: string };
-    if (!domain || !domain.trim()) {
-      res.status(400).json({ error: 'Domain name is required.' });
-      return;
-    }
-    const result = await checkDomainDns(domain);
-    res.json(result);
-  } catch (err) {
-    res.status(500).json({ error: err instanceof Error ? err.message : 'Domain check failed.' });
-  }
-});
-
-// Full Multi-Page Website Generator (with optional live web facts & real photos)
-app.post('/api/websites/generate', optionalAuth, async (req, res) => {
-  try {
-    const { prompt, brandName, desiredDomain, siteType, language, useWebSearch } = req.body as {
-      prompt?: string;
-      brandName?: string;
-      desiredDomain?: string;
-      siteType?: string;
-      language?: string;
-      useWebSearch?: boolean;
-    };
-
-    if (!prompt || !prompt.trim()) {
-      res.status(400).json({ error: 'Website prompt is required.' });
-      return;
-    }
-
-    const shouldSearch = useWebSearch !== false;
-    const [searchBundle, webImages] = await Promise.all([
-      shouldSearch
-        ? performLiveWebSearch(`${brandName || ''} ${prompt}`, detectPromptLanguage(prompt))
-        : Promise.resolve({ searchQuery: '', items: [], sources: [], contextText: '' }),
-      shouldSearch
-        ? searchWebImages(`${brandName || ''} ${prompt}`, 5).catch(() => [])
-        : Promise.resolve([]),
-    ]);
-
-    const cleanDomain = desiredDomain ? normalizeCustomDomain(desiredDomain) : '';
-    const imageContext =
-      webImages.length > 0
-        ? `\n\nVerified Image URLs you may embed directly in <img> tags (with clean object-fit styling and alt text):\n${webImages
-            .slice(0, 4)
-            .map((img, i) => `${i + 1}. ${img.thumbnailUrl || img.imageUrl} — ${img.title}`)
-            .join('\n')}`
-        : '';
-    const factContext = searchBundle.contextText
-      ? `\n\nRelevant Web Research:\n${searchBundle.contextText.slice(0, 4000)}`
-      : '';
-
-    const systemInstruction = `You are LUNA Full-Stack Web Architect. Build a COMPLETE, modern, responsive, multi-page website (never a toy stub).
-Return valid JSON matching the schema with:
-- title: concise brand/site title
-- description: 1-sentence SEO description
-- suggestedSlug: URL-safe lowercase slug (3-48 chars, e.g. "aurora-roasters")
-- suggestedDomain: realistic .com domain (use "${cleanDomain}" if provided)
-- files: array containing ALL of:
-  1. "index.html" (complete landing page: sticky responsive navbar linking to index.html, about.html, services.html, contact.html; compelling hero section, key value cards/features, visual showcase, testimonials/stats, CTA, and clean footer noting the site brand and "Built with LUNA AI")
-  2. "about.html" (brand story, mission, team/craftsmanship, navbar + footer)
-  3. "services.html" (detailed offerings, pricing tiers or product catalog with interactive filter/selection powered by app.js, navbar + footer)
-  4. "contact.html" (interactive contact/booking form handled smoothly in app.js with instant confirmation banner, office details/FAQ, navbar + footer)
-  5. "styles.css" (polished modern responsive stylesheet with clean typography, CSS variables, mobile menu support, cards, hover transitions, accessible contrast)
-  6. "app.js" (interactive mobile nav toggle, active nav link highlight, service/pricing toggle or filter, and contact form submit handler without window.alert)
-CRITICAL RULES:
-- Every HTML page MUST reference relative assets: <link rel="stylesheet" href="styles.css" /> and <script src="app.js" defer></script>, and link between pages with relative hrefs ("index.html", "about.html", "services.html", "contact.html").
-- Language: automatically match the exact language of the user's Website Brief/prompt across all page copy, headings, navigation, and metadata (set HTML dir="rtl" when Arabic/RTL is used).`;
-
-    const userPrompt = `Build a full ${siteType || 'Business'} website.\nBrand Name: ${brandName?.trim() || 'Choose an authentic brand name'}\nDesired .com Domain: ${cleanDomain || 'Suggest a clean .com domain'}\nWebsite Brief: ${prompt.trim()}${imageContext}${factContext}`;
-
-    const { text, modelUsed } = await generateUnifiedText({
-      primaryModel: 'gemini-3.1-flash-lite',
-      contents: userPrompt,
-      systemInstruction,
-      thinkingLevel: 'LOW',
-      jsonMode: true,
-      responseSchema: {
-        type: Type.OBJECT,
-        required: ['title', 'description', 'suggestedSlug', 'suggestedDomain', 'files'],
-        properties: {
-          title: { type: Type.STRING },
-          description: { type: Type.STRING },
-          suggestedSlug: { type: Type.STRING },
-          suggestedDomain: { type: Type.STRING },
-          files: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              required: ['path', 'language', 'content'],
-              properties: {
-                path: { type: Type.STRING },
-                language: { type: Type.STRING },
-                content: { type: Type.STRING },
-              },
-            },
-          },
-        },
-      },
-    });
-
-    const parsed = parseGeminiJson<{
-      title?: string;
-      description?: string;
-      suggestedSlug?: string;
-      suggestedDomain?: string;
-      files?: HostedSiteFile[];
-    }>(text, {});
-
-    const title = (parsed.title || brandName || 'LUNA Web Studio Site').trim().slice(0, 140);
-    const domain = isValidDomainName(cleanDomain)
-      ? cleanDomain
-      : normalizeCustomDomain(parsed.suggestedDomain || `${title.replace(/\s+/g, '')}.com`);
-    const slug = normalizeSiteSlug(parsed.suggestedSlug || domain || title);
-
-    let files: HostedSiteFile[] = Array.isArray(parsed.files)
-      ? parsed.files
-          .filter((f) => f && f.path && f.content)
-          .slice(0, 14)
-          .map((f) => ({
-            path: String(f.path).replace(/^\/+/, '').slice(0, 120),
-            language:
-              f.path.endsWith('.css')
-                ? 'css'
-                : f.path.endsWith('.js')
-                  ? 'javascript'
-                  : f.path.endsWith('.json')
-                    ? 'json'
-                    : f.path.endsWith('.html')
-                      ? 'html'
-                      : 'text',
-            content: String(f.content),
-          }))
-      : [];
-
-    if (!files.some((f) => f.path.toLowerCase() === 'index.html')) {
-      files.unshift({
-        path: 'index.html',
-        language: 'html',
-        content: `<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="stylesheet" href="styles.css"></head><body><main style="max-width:960px;margin:64px auto;padding:24px;font-family:system-ui,sans-serif"><h1>${title}</h1><p>${parsed.description || prompt.trim()}</p></main><script src="app.js" defer></script></body></html>`,
-      });
-    }
-
-    if (isValidDomainName(domain) && !files.some((f) => f.path === 'CNAME')) {
-      files.push({
-        path: 'CNAME',
-        language: 'text',
-        content: `${domain}\n`,
-      });
-    }
 
     res.json({
-      title,
-      description: (parsed.description || prompt.trim()).slice(0, 500),
-      suggestedSlug: slug,
-      suggestedDomain: domain,
-      files,
-      sources: searchBundle.sources,
+      humanizedText: (parsed.humanizedText || aiText).trim(),
+      changesSummary: Array.isArray(parsed.changesSummary) ? parsed.changesSummary.slice(0, 6) : [],
       modelUsed,
     });
   } catch (err) {
@@ -817,83 +635,165 @@ CRITICAL RULES:
   }
 });
 
-// Cache / activate published website in LUNA live server router (Firestore persists permanently on client)
-app.post('/api/websites/publish', requireAuth, (req: AuthenticatedRequest, res) => {
-  const { slug, title, description, customDomain, siteType, files } = req.body as {
-    slug?: string;
-    title?: string;
-    description?: string;
-    customDomain?: string;
-    siteType?: string;
-    files?: HostedSiteFile[];
-  };
+// Presentation Script Draft Generator (NO Python — natural-language slide outline + spec for user approval)
+app.post('/api/presentations/script', optionalAuth, async (req, res) => {
+  try {
+    const {
+      topic,
+      provider = 'deeparena',
+      slideCount = 7,
+      theme = 'modern',
+      audience = 'General professional audience',
+      language,
+      contextText,
+    } = req.body as {
+      topic?: string;
+      provider?: 'slidespeak' | 'deeparena';
+      slideCount?: number;
+      theme?: PresentationSpec['theme'];
+      audience?: string;
+      language?: string;
+      contextText?: string;
+    };
 
-  if (!slug || !Array.isArray(files) || files.length === 0) {
-    res.status(400).json({ error: 'Site slug and files are required.' });
-    return;
-  }
+    const cleanTopic = (topic || '').trim();
+    if (!cleanTopic) {
+      res.status(400).json({ error: 'A presentation topic is required.' });
+      return;
+    }
 
-  const normalizedSlug = normalizeSiteSlug(slug);
-  if (!isValidSiteSlug(normalizedSlug)) {
-    res.status(400).json({ error: 'Invalid site URL slug.' });
-    return;
-  }
+    const safeCount = Math.min(14, Math.max(4, Number(slideCount) || 7));
+    const allowedThemes = new Set(['corporate', 'academic', 'minimalist', 'modern', 'creative', 'educational', 'scientific']);
+    const safeTheme = (allowedThemes.has(theme) ? theme : 'modern') as PresentationSpec['theme'];
+    const providerLabel = provider === 'slidespeak' ? 'SlideSpeak' : 'DeepArena';
 
-  const cached = upsertHostedSiteCache({
-    slug: normalizedSlug,
-    title: title || normalizedSlug,
-    description: description || '',
-    customDomain,
-    siteType,
-    files,
-    updatedAt: new Date().toISOString(),
-  });
+    const { text, modelUsed } = await generateUnifiedText({
+      primaryModel: getDefaultInternalModel(),
+      jsonMode: true,
+      thinkingLevel: 'LOW',
+      systemInstruction: `You are a senior presentation strategist preparing a slide-by-slide script for ${providerLabel}.
+Write in plain, natural language ONLY — NEVER include Python, code, JSON blocks, or programming instructions in the slide text.
+Automatically match the language of the user topic (Arabic if Arabic, English if English, etc.).
+Include a cover slide, clear agenda/overview, focused content slides, at least one chart-data slide with realistic labeled figures, one metrics slide, relevant image descriptions on every slide, and practical speaker notes.
+Return ONLY valid JSON matching the exact PresentationSpec shape.`,
+      contents: `Prepare a ${safeCount}-slide "${safeTheme}" presentation script about: "${cleanTopic}".
+Audience: ${audience}.
+Target platform: ${providerLabel}.
+${language && language !== 'auto' ? `Language: ${language}` : ''}${contextText ? `\nReference context:\n${contextText.slice(0, 3000)}` : ''}`,
+      responseSchema: {
+        type: Type.OBJECT,
+        required: ['title', 'theme', 'slides'],
+        properties: {
+          title: { type: Type.STRING },
+          subtitle: { type: Type.STRING },
+          audience: { type: Type.STRING },
+          objective: { type: Type.STRING },
+          theme: { type: Type.STRING },
+          slides: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              required: ['title', 'layout'],
+              properties: {
+                id: { type: Type.STRING },
+                layout: { type: Type.STRING },
+                title: { type: Type.STRING },
+                subtitle: { type: Type.STRING },
+                bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+                metrics: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      label: { type: Type.STRING },
+                      value: { type: Type.STRING },
+                      note: { type: Type.STRING },
+                    },
+                  },
+                },
+                chart: {
+                  type: Type.OBJECT,
+                  properties: {
+                    title: { type: Type.STRING },
+                    type: { type: Type.STRING },
+                    labels: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    values: { type: Type.ARRAY, items: { type: Type.NUMBER } },
+                  },
+                },
+                visualNote: { type: Type.STRING },
+                speakerNotes: { type: Type.STRING },
+              },
+            },
+          },
+        },
+      },
+    });
 
-  const proto = req.get('x-forwarded-proto') || req.protocol || 'https';
-  const host = req.get('host') || 'localhost:3000';
-  const liveUrl = `${proto}://${host}/sites/${cached.slug}/`;
+    const parsed = parseGeminiJson<PresentationSpec>(text, {
+      title: cleanTopic.slice(0, 80),
+      subtitle: audience,
+      theme: safeTheme,
+      slides: [
+        {
+          id: 'slide-1',
+          layout: 'cover',
+          title: cleanTopic.slice(0, 80),
+          subtitle: 'Overview & Key Insights',
+          visualNote: `Clean cover visual representing ${cleanTopic}`,
+          speakerNotes: 'Introduce the topic and objective.',
+        },
+        {
+          id: 'slide-2',
+          layout: 'agenda',
+          title: 'Key Takeaways',
+          bullets: ['Core context', 'Key insights & data', 'Recommended next steps'],
+          visualNote: `Minimalist visual illustrating ${cleanTopic}`,
+          speakerNotes: 'Walk through the presentation agenda.',
+        },
+      ],
+    });
 
-  res.json({
-    ok: true,
-    slug: cached.slug,
-    customDomain: cached.customDomain || '',
-    liveUrl,
-    relativeUrl: `/sites/${cached.slug}/`,
-  });
-});
+    parsed.theme = safeTheme;
+    parsed.slides = (parsed.slides || []).map((s, idx) => ({
+      ...s,
+      id: s.id || `slide-${idx + 1}`,
+      layout: s.layout || (idx === 0 ? 'cover' : idx === (parsed.slides?.length || 1) - 1 ? 'conclusion' : 'two-column'),
+    }));
 
-app.delete('/api/websites/:slug', requireAuth, (req: AuthenticatedRequest, res) => {
-  const slug = String(req.params.slug || '');
-  if (isValidSiteSlug(slug)) {
-    removeHostedSiteCache(slug);
-  }
-  res.json({ ok: true });
-});
+    const scriptLines: string[] = [
+      `Presentation Script (${providerLabel})`,
+      `Title: ${parsed.title}`,
+      ...(parsed.subtitle ? [`Subtitle: ${parsed.subtitle}`] : []),
+      `Theme: ${safeTheme} | Slides: ${parsed.slides.length}`,
+      '',
+    ];
+    parsed.slides.forEach((s, idx) => {
+      scriptLines.push(`## Slide ${idx + 1}: ${s.title}`);
+      if (s.subtitle) scriptLines.push(`Subtitle: ${s.subtitle}`);
+      if (Array.isArray(s.bullets)) {
+        s.bullets.forEach((b) => scriptLines.push(`- ${b}`));
+      }
+      if (Array.isArray(s.metrics) && s.metrics.length > 0) {
+        s.metrics.forEach((m) => scriptLines.push(`- ${m.label}: ${m.value}${m.note ? ` (${m.note})` : ''}`));
+      }
+      if (s.chart && Array.isArray(s.chart.values) && s.chart.values.length > 0) {
+        const pairs = s.chart.values.map((v, i) => `${s.chart!.labels?.[i] || `Item ${i + 1}`}: ${v}`).join(', ');
+        scriptLines.push(`- Chart (${s.chart.title || 'Data'}): ${pairs}`);
+      }
+      if (s.visualNote) scriptLines.push(`- Image: ${s.visualNote}`);
+      if (s.speakerNotes) scriptLines.push(`- Speaker Notes: ${s.speakerNotes}`);
+      scriptLines.push('');
+    });
 
-// Live Hosted Website Endpoints (/sites/:slug/ and subpages)
-app.get('/sites/:slug', async (req, res, next) => {
-  const slug = String(req.params.slug || '');
-  if (!isValidSiteSlug(slug)) {
-    next();
-    return;
-  }
-  const served = await serveHostedSiteRequest(slug, '', req, res);
-  if (!served) {
-    res.status(404).send('Website not found. Publish it from LUNA Website Builder first.');
-  }
-});
-
-app.get('/sites/:slug/*filePath', async (req, res, next) => {
-  const slug = String(req.params.slug || '');
-  if (!isValidSiteSlug(slug)) {
-    next();
-    return;
-  }
-  const rawParam = (req.params as unknown as { filePath?: string | string[] }).filePath;
-  const relPath = Array.isArray(rawParam) ? rawParam.join('/') : String(rawParam || '');
-  const served = await serveHostedSiteRequest(slug, relPath, req, res);
-  if (!served) {
-    res.status(404).send('Website not found.');
+    res.json({
+      scriptText: scriptLines.join('\n').trim(),
+      presentation: parsed,
+      slideSpeakConfigured: Boolean(getSlideSpeakApiKey()),
+      modelUsed,
+    });
+  } catch (err) {
+    const formatted = formatGeminiError(err);
+    res.status(formatted.status).json({ error: formatted.message });
   }
 });
 
@@ -956,6 +856,10 @@ async function generateResearchedDocumentSpec({
   contextText,
   useWebSearch = true,
   hideLunaBranding,
+  template,
+  pageSize,
+  fontFamily,
+  fontSize,
 }: {
   prompt: string;
   format: 'pdf' | 'docx';
@@ -964,6 +868,10 @@ async function generateResearchedDocumentSpec({
   contextText?: string;
   useWebSearch?: boolean;
   hideLunaBranding?: boolean;
+  template?: string;
+  pageSize?: 'A4' | 'LETTER';
+  fontFamily?: 'sans' | 'serif' | 'arabic';
+  fontSize?: number;
 }): Promise<{ document: DocumentSpec; sources: Array<{ title: string; uri: string }>; searchQuery: string; modelUsed: string }> {
   const sectionTarget = Math.min(10, Math.max(4, Math.round((pageTarget || 6) * 0.75)));
   const detectedLang = detectPromptLanguage(prompt);
@@ -984,14 +892,15 @@ async function generateResearchedDocumentSpec({
   const brandRule = shouldHideBrand
     ? ' Do NOT mention LUNA or LUNA AI anywhere in the title, subtitle, docType, author, or text.'
     : '';
+  const tplHint = template ? `\nSelected template style: ${template}` : '';
 
-  const userPrompt = `Topic: ${prompt.trim()}\nTarget sections: ${sectionTarget}\nFormat: ${format}${researchBlock}${extraContext}`;
+  const userPrompt = `Topic: ${prompt.trim()}\nTarget sections: ${sectionTarget}\nFormat: ${format}${tplHint}${researchBlock}${extraContext}`;
 
   const { text, modelUsed } = await generateUnifiedText({
     primaryModel: targetModel,
     contents: userPrompt,
     systemInstruction:
-      `You are an expert editorial document writer crafting a polished, publication-ready report comparable to Gemini Canvas and ChatGPT Canvas reports. Ground facts in the provided background research findings. Automatically write the entire document (title, subtitle, docType, executiveSummary, headings, body, bullets, tables, and chart labels) in the exact same language as the Topic prompt. You MUST populate title, subtitle, docType, executiveSummary, imageTopicEn (a short 2-4 word concrete English phrase naming the core visual subject of the report, e.g., "solar energy panels" or "coffee roasting beans", or "" if the topic is purely abstract), and at least 4 rich sections (each with heading, optional imageQuery [a short 3-6 word concrete English photo search query that MUST explicitly include the main document topic and depict a real photograph directly relevant to that section; leave imageQuery as "" empty string for abstract/summary/conclusion/recommendation/budget/financial/methodology/policy sections or whenever no literal on-topic photo exists], 2-4 sentence body, and 3-5 crisp informative bullets; add a comparison table or numeric chart when helpful).${pdfNoSourcesRule}${brandRule}`,
+      `You are an expert editorial document writer crafting a polished, publication-ready document comparable to ChatGPT, Microsoft Word, and professional publishing software. Ground facts strictly in the provided background research findings and the user prompt. NEVER invent fake statistics, references, citations, dates, quotes, or claims to fill empty sections. Automatically write the entire document (title, subtitle, docType, executiveSummary, headings, subheadings, body, bullets, orderedList, quote, tables, and chart labels) in the exact same language as the Topic prompt. You MUST populate title, subtitle, docType, executiveSummary, imageTopicEn (a short 2-4 word concrete English phrase naming the core visual subject of the document, e.g., "solar energy panels" or "coffee roasting beans", or "" if the topic is purely abstract), and at least 4 rich sections (each with heading, optional subheading, optional level [1, 2, or 3], optional imageQuery [a short 3-6 word concrete English photo search query that MUST explicitly include the main document topic and depict a real photograph directly relevant to that section; leave imageQuery as "" empty string for abstract/summary/conclusion/recommendation/budget/financial/methodology/policy sections or whenever no literal on-topic photo exists], 2-4 sentence body, bullets, and optional orderedList, quote, callout, comparison table with optional caption, or numeric chart when genuinely helpful).${pdfNoSourcesRule}${brandRule}`,
     thinkingLevel: 'MINIMAL',
     jsonMode: true,
     responseSchema: {
@@ -1010,12 +919,24 @@ async function generateResearchedDocumentSpec({
             required: ['heading', 'body', 'bullets'],
             properties: {
               heading: { type: Type.STRING },
+              subheading: { type: Type.STRING },
+              level: { type: Type.NUMBER },
               body: { type: Type.STRING },
               imageQuery: { type: Type.STRING },
               bullets: { type: Type.ARRAY, items: { type: Type.STRING } },
+              orderedList: { type: Type.ARRAY, items: { type: Type.STRING } },
+              quote: { type: Type.STRING },
+              callout: {
+                type: Type.OBJECT,
+                properties: {
+                  title: { type: Type.STRING },
+                  text: { type: Type.STRING },
+                },
+              },
               table: {
                 type: Type.OBJECT,
                 properties: {
+                  caption: { type: Type.STRING },
                   headers: { type: Type.ARRAY, items: { type: Type.STRING } },
                   rows: { type: Type.ARRAY, items: { type: Type.ARRAY, items: { type: Type.STRING } } },
                 },
@@ -1122,6 +1043,14 @@ async function generateResearchedDocumentSpec({
   }
 
   docSpec.language = /[\u0600-\u06FF]/.test(`${docSpec.title || ''} ${prompt}`) ? 'ar' : 'en';
+  if (template) docSpec.template = template as DocumentSpec['template'];
+  if (pageSize === 'A4' || pageSize === 'LETTER') docSpec.pageSize = pageSize;
+  if (fontFamily === 'sans' || fontFamily === 'serif' || fontFamily === 'arabic') {
+    docSpec.fontFamily = docSpec.language === 'ar' ? 'arabic' : fontFamily;
+  }
+  if (typeof fontSize === 'number' && Number.isFinite(fontSize) && fontSize >= 8 && fontSize <= 18) {
+    docSpec.fontSize = fontSize;
+  }
   if (shouldHideBrand) {
     docSpec.hideLunaBranding = true;
     if (docSpec.author && /luna/i.test(docSpec.author)) {
@@ -1286,13 +1215,28 @@ async function generateResearchedPresentationSpec({
 // Document Studio: Plan & author real structured content (with live web search grounding)
 app.post('/api/documents/plan', optionalAuth, async (req, res) => {
   try {
-    const { prompt, format, language, pageTarget, useWebSearch = true, hideLunaBranding } = req.body as {
+    const {
+      prompt,
+      format,
+      language,
+      pageTarget,
+      useWebSearch = true,
+      hideLunaBranding,
+      template,
+      pageSize,
+      fontFamily,
+      fontSize,
+    } = req.body as {
       prompt?: string;
       format?: 'pdf' | 'docx' | 'xlsx';
       language?: string;
       pageTarget?: number;
       useWebSearch?: boolean;
       hideLunaBranding?: boolean;
+      template?: string;
+      pageSize?: 'A4' | 'LETTER';
+      fontFamily?: 'sans' | 'serif' | 'arabic';
+      fontSize?: number;
     };
 
     if (!prompt || !prompt.trim()) {
@@ -1389,6 +1333,10 @@ app.post('/api/documents/plan', optionalAuth, async (req, res) => {
       pageTarget,
       useWebSearch,
       hideLunaBranding,
+      template,
+      pageSize,
+      fontFamily,
+      fontSize,
     });
     res.json({
       format: format || 'pdf',
@@ -2170,25 +2118,9 @@ app.post('/api/gemini/audio/transcribe', optionalAuth, async (req, res) => {
       return;
     }
 
-    const openAiKeys = getUsableOpenAiKeys(getOpenAiApiKeys());
     const groqKeys = getUsableGroqKeys(getGroqApiKeys());
     const hasGemini = hasUsableGeminiKey();
     let lastProviderErr: unknown;
-
-    for (const openAiKey of openAiKeys) {
-      try {
-        const transcript = await callOpenAiTranscribe({
-          apiKey: openAiKey,
-          audioBase64,
-          mimeType,
-          language,
-        });
-        res.json({ transcript });
-        return;
-      } catch (openAiErr) {
-        lastProviderErr = openAiErr;
-      }
-    }
 
     for (const groqKey of groqKeys) {
       try {
@@ -2227,7 +2159,7 @@ app.post('/api/gemini/audio/transcribe', optionalAuth, async (req, res) => {
   }
 });
 
-// Text-to-Speech (OpenAI tts-1 / gemini-3.8-flash-lite-tts)
+// Text-to-Speech (gemini-3.8-flash-lite-tts)
 app.post('/api/gemini/audio/tts', optionalAuth, async (req, res) => {
   try {
     const { text, voiceName, style } = req.body as {
@@ -2241,29 +2173,6 @@ app.post('/api/gemini/audio/tts', optionalAuth, async (req, res) => {
     }
     const allowedVoices = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'];
     const safeVoice = allowedVoices.includes(voiceName || '') ? voiceName! : 'Kore';
-
-    const openAiKeys = getUsableOpenAiKeys(getOpenAiApiKeys());
-    const hasGemini = hasUsableGeminiKey();
-    let lastOpenAiErr: unknown;
-
-    for (const openAiKey of openAiKeys) {
-      try {
-        const { base64Audio, mimeType } = await callOpenAiTts({
-          apiKey: openAiKey,
-          text,
-          voiceName: safeVoice,
-        });
-        res.json({
-          audioDataUrl: `data:${mimeType};base64,${base64Audio}`,
-          voiceName: safeVoice,
-        });
-        return;
-      } catch (openAiErr) {
-        lastOpenAiErr = openAiErr;
-      }
-    }
-
-    if (!hasGemini && lastOpenAiErr) throw lastOpenAiErr;
 
     const response = await runWithGeminiKeyRotation((client) =>
       client.models.generateContent({
@@ -2314,32 +2223,15 @@ app.get('/api/admin/overview', requireAdmin, (req: AuthenticatedRequest, res) =>
     uptimeSeconds: Math.floor(process.uptime()),
     nodeVersion: process.version,
     geminiConfigured: hasUsableGeminiKey(),
-    openaiConfigured: hasUsableOpenAiKey(),
     groqConfigured: hasUsableGroqKey(),
     supportedModels: SUPPORTED_MODELS,
     rateLimitPerMinute: 90,
-    sandboxTimeoutMs: 1500,
     environment: process.env.NODE_ENV || 'development',
   });
 });
 
 async function startServer() {
   const isProd = process.env.NODE_ENV === 'production';
-
-  // Custom .com domain Host-header router (serves bound published site when external DNS points here)
-  app.use(async (req, res, next) => {
-    if (req.path.startsWith('/api/') || req.path.startsWith('/sites/')) {
-      next();
-      return;
-    }
-    const host = (req.get('x-forwarded-host') || req.get('host') || '').toLowerCase();
-    const mappedSlug = getSlugByCustomDomain(host);
-    if (mappedSlug) {
-      const served = await serveHostedSiteRequest(mappedSlug, req.path.replace(/^\/+/, ''), req, res);
-      if (served) return;
-    }
-    next();
-  });
 
   const httpServer = http.createServer(app);
 

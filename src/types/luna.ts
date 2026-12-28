@@ -1,10 +1,14 @@
 export type WorkspaceMode =
   | 'chat'
+  | 'arena'
+  | 'models'
+  | 'images'
+  | 'data'
+  | 'api'
   | 'research'
   | 'planning'
-  | 'coding'
+  | 'humanizer'
   | 'python'
-  | 'websites'
   | 'documents'
   | 'presentations'
   | 'files'
@@ -26,6 +30,8 @@ export interface GeneratedChatFile {
   modelUsed?: string;
   documentSpec?: DocumentSpec;
   presentationSpec?: PresentationSpec;
+  presentationId?: string;
+  exportUrl?: string;
   googlePresentationId?: string;
   googleSlidesUrl?: string;
 }
@@ -64,6 +70,22 @@ export interface ChatAttachment {
   textContent?: string;
 }
 
+export type PptWorkflowProvider = 'slidespeak' | 'deeparena';
+
+export interface PptWorkflowState {
+  stage: 'choose-provider' | 'generating-script' | 'awaiting-approval' | 'building' | 'completed' | 'error';
+  topic: string;
+  slideCount: number;
+  theme: PresentationSpec['theme'];
+  provider?: PptWorkflowProvider;
+  scriptText?: string;
+  presentationSpec?: PresentationSpec;
+  slideSpeakConfigured?: boolean;
+  externalUrl?: string;
+  statusNote?: string;
+  error?: string;
+}
+
 export interface ChatMessage {
   id: string;
   conversationId: string;
@@ -78,6 +100,7 @@ export interface ChatMessage {
   citations?: Citation[];
   attachments?: Array<{ name: string; mimeType: string; size: number }>;
   generatedFile?: GeneratedChatFile;
+  pptWorkflow?: PptWorkflowState;
   createdAt: number | unknown;
 }
 
@@ -158,15 +181,52 @@ export interface PublishedSite {
   updatedAt?: unknown;
 }
 
+export type DocumentTemplateId =
+  | 'business-report'
+  | 'academic-assignment'
+  | 'research-paper'
+  | 'modern-minimalist'
+  | 'executive-report'
+  | 'cv-resume'
+  | 'project-proposal'
+  | 'meeting-report'
+  | 'school-assignment'
+  | 'presentation-notes';
+
+export type DocumentPageSize = 'A4' | 'LETTER';
+
+export type DocumentFontFamily = 'sans' | 'serif' | 'arabic';
+
+export interface DocumentHyperlink {
+  label: string;
+  url: string;
+}
+
+export interface DocumentTable {
+  caption?: string;
+  headers: string[];
+  rows: string[][];
+}
+
 export interface DocumentSection {
+  id?: string;
   heading: string;
+  subheading?: string;
+  level?: 1 | 2 | 3;
   body: string;
+  paragraphs?: string[];
   bullets?: string[];
-  imageQuery?: string;
-  table?: {
-    headers: string[];
-    rows: string[][];
+  orderedList?: string[];
+  quote?: string;
+  callout?: {
+    title?: string;
+    text: string;
   };
+  hyperlinks?: DocumentHyperlink[];
+  footnotes?: string[];
+  pageBreakBefore?: boolean;
+  imageQuery?: string;
+  table?: DocumentTable;
   chart?: {
     title: string;
     labels: string[];
@@ -186,8 +246,17 @@ export interface DocumentSpec {
   title: string;
   subtitle?: string;
   author?: string;
+  organization?: string;
+  date?: string;
   language?: string;
   docType?: string;
+  template?: DocumentTemplateId;
+  pageSize?: DocumentPageSize;
+  fontFamily?: DocumentFontFamily;
+  fontSize?: number;
+  includeCoverPage?: boolean;
+  includeTableOfContents?: boolean;
+  showPageBorders?: boolean;
   executiveSummary?: string;
   hideLunaBranding?: boolean;
   sections: DocumentSection[];

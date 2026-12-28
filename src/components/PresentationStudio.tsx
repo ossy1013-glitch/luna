@@ -3,7 +3,6 @@ import {
   ArrowDown,
   ArrowUp,
   Check,
-  Code2,
   Copy,
   Download,
   ExternalLink,
@@ -24,13 +23,9 @@ import {
   type SlideSpeakToneId,
 } from '../lib/slidespeak';
 import {
-  buildCodingPptPrompt,
-  buildPptScript,
+  buildPresentationPrompt,
   DEEPARENA_APP_URL,
   getProviderLabel,
-  GITHUB_COPILOT_URL,
-  isCodingProvider,
-  type PptCodeFormat,
   type PptProviderId,
 } from '../lib/pptCodeBuilder';
 import type { GeneratedArtifact, LanguageCode, PresentationSpec, SlideSpec } from '../types/luna';
@@ -40,7 +35,6 @@ const LOCAL_DECKS_STORAGE_KEY = 'luna_local_saved_decks_v1';
 const PROVIDER_URLS: Record<PptProviderId, string> = {
   slidespeak: SLIDESPEAK_APP_URL,
   deeparena: DEEPARENA_APP_URL,
-  copilot: GITHUB_COPILOT_URL,
 };
 
 interface PresentationStudioProps {
@@ -49,7 +43,7 @@ interface PresentationStudioProps {
   emailVerified: boolean;
   language: LanguageCode;
   artifacts: GeneratedArtifact[];
-  initialDeck?: { spec: PresentationSpec; key: number } | null;
+  initialDeck?: { spec: PresentationSpec; key: number; id?: string } | null;
 }
 
 interface UploadedDeckImage {
@@ -146,11 +140,9 @@ export function PresentationStudio({
   const [slideCount, setSlideCount] = useState(7);
   const [theme, setTheme] = useState<PresentationSpec['theme']>('modern');
   const [exportProvider, setExportProvider] = useState<PptProviderId>('slidespeak');
-  const [codeFormat, setCodeFormat] = useState<PptCodeFormat>('python');
   const [providerEmail, setProviderEmail] = useState(userEmail || '');
   const [emailCopied, setEmailCopied] = useState(false);
   const [promptCopied, setPromptCopied] = useState(false);
-  const [scriptCopied, setScriptCopied] = useState(false);
 
   // Always add images to the PPT
   const [deckImages, setDeckImages] = useState<UploadedDeckImage[]>([]);
@@ -183,6 +175,90 @@ export function PresentationStudio({
 
   const [statusNote, setStatusNote] = useState('');
   const [error, setError] = useState('');
+  const [apiPresentationId, setApiPresentationId] = useState<string | null>(null);
+  const [apiVersion, setApiVersion] = useState<number>(1);
+  const [apiEditInstruction, setApiEditInstruction] = useState('');
+  const [apiBusy, setApiBusy] = useState(false);
+
+  const handleCreateViaApi = async () => {
+    const cleanTopic = topic.trim();
+    if (!cleanTopic || apiBusy) {
+      if (!cleanTopic) setError('Enter a presentation topic first.');
+      return;
+    }
+    setApiBusy(true);
+    setError('');
+    setStatusNote('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      try {
+        const { auth } = await import('../lib/firebase');
+        const token = await auth.currentUser?.getIdToken();
+        if (token) headers.Authorization = `Bearer ${token}`;
+      } catch {
+        // guest allowed
+      }
+      const res = await fetch('/api/v1/presentations/create', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          topic: cleanTopic,
+          audience,
+          slideCount,
+          theme,
+          includeImages: true,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Presentation creation failed.');
+      setApiPresentationId(data.id);
+      setApiVersion(data.version || 1);
+      if (data.presentation) {
+        setDeck(data.presentation as PresentationSpec);
+        setSelectedSlideIdx(0);
+      }
+      setStatusNote(`Saved deck ${data.id} (v${data.version || 1}) with editable slides and PPTX export ready.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to create presentation via API.');
+    } finally {
+      setApiBusy(false);
+    }
+  };
+
+  const handleEditViaApi = async () => {
+    if (!apiPresentationId || !apiEditInstruction.trim() || apiBusy) return;
+    setApiBusy(true);
+    setError('');
+    setStatusNote('');
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      try {
+        const { auth } = await import('../lib/firebase');
+        const token = await auth.currentUser?.getIdToken();
+        if (token) headers.Authorization = `Bearer ${token}`;
+      } catch {
+        // guest allowed
+      }
+      const res = await fetch(`/api/v1/presentations/${encodeURIComponent(apiPresentationId)}/edit`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          instruction: apiEditInstruction.trim(),
+          theme,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Presentation edit failed.');
+      setApiVersion(data.version || apiVersion + 1);
+      if (data.presentation) setDeck(data.presentation as PresentationSpec);
+      setApiEditInstruction('');
+      setStatusNote(`Updated deck ${apiPresentationId} to v${data.version || apiVersion + 1}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to edit presentation.');
+    } finally {
+      setApiBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (userEmail) setProviderEmail(userEmail);
@@ -215,6 +291,15 @@ export function PresentationStudio({
     if (initialDeck) {
       setDeck(initialDeck.spec);
       setTheme(initialDeck.spec.theme || 'modern');
+      if (initialDeck.spec.title) {
+        setTopic(initialDeck.spec.title);
+      }
+      if (initialDeck.id) {
+        setApiPresentationId(initialDeck.id);
+        setApiVersion(1);
+      } else {
+        setApiPresentationId(null);
+      }
       setSelectedSlideIdx(0);
     }
   }, [initialDeck?.key]);
@@ -235,14 +320,12 @@ export function PresentationStudio({
   }, [artifacts, hiddenArtifactIds, localSavedDecks]);
 
   const providerLabel = getProviderLabel(exportProvider);
-  const codingMode = isCodingProvider(exportProvider);
   const activeProviderUrl = PROVIDER_URLS[exportProvider];
   const themeLabel = THEMES.find((t) => t.id === theme)?.label || theme;
 
-  const codeBuilderOptions = useMemo(
+  const promptBuilderOptions = useMemo(
     () => ({
       provider: exportProvider,
-      codeFormat,
       topic,
       themeLabel,
       themeId: theme,
@@ -252,14 +335,11 @@ export function PresentationStudio({
       imageNames: deckImages.map((img) => img.name),
       deck,
     }),
-    [audience, codeFormat, deck, deckImages, exportProvider, objective, slideCount, theme, themeLabel, topic],
+    [audience, deck, deckImages, exportProvider, objective, slideCount, theme, themeLabel, topic],
   );
 
-  // Ready-to-copy prompt tailored for SlideSpeak, DeepArena, or GitHub Copilot
-  const providerPrompt = useMemo(() => buildCodingPptPrompt(codeBuilderOptions), [codeBuilderOptions]);
-
-  // Runnable local script (python-pptx or pptxgenjs) for coding-based PPTX creation
-  const generatedScript = useMemo(() => buildPptScript(codeBuilderOptions), [codeBuilderOptions]);
+  // Ready-to-copy natural-language presentation script for SlideSpeak or DeepArena
+  const providerPrompt = useMemo(() => buildPresentationPrompt(promptBuilderOptions), [promptBuilderOptions]);
 
   const attachImagesToDeck = (target: PresentationSpec): PresentationSpec => {
     const nextSlides = (target.slides || []).map((s, idx) => {
@@ -517,22 +597,6 @@ export function PresentationStudio({
     }
   };
 
-  const handleCopyScript = async () => {
-    try {
-      await navigator.clipboard.writeText(generatedScript.code);
-      setScriptCopied(true);
-      window.setTimeout(() => setScriptCopied(false), 2200);
-    } catch {
-      setError('Could not copy script automatically. Select the code and copy it manually.');
-    }
-  };
-
-  const handleDownloadScript = () => {
-    const blob = new Blob([generatedScript.code], { type: generatedScript.mimeType });
-    triggerBlobDownload(blob, generatedScript.filename);
-    setStatusNote(`Downloaded ${generatedScript.filename}. Run: ${generatedScript.runCommand}`);
-  };
-
   const handleCopyEmail = async () => {
     if (!providerEmail.trim()) return;
     try {
@@ -653,7 +717,7 @@ export function PresentationStudio({
               Presentation Studio
             </h1>
             <p className="mt-1 text-sm text-[#5A6375] dark:text-[#98A2B3]">
-              Create image-rich prompts or runnable Python/Node.js PPTX code for SlideSpeak, DeepArena, or GitHub Copilot — then download or paste back to build your .PPTX.
+              Draft slide-by-slide scripts for SlideSpeak or DeepArena with visuals on every slide — then generate and download your editable .PPTX.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -675,15 +739,6 @@ export function PresentationStudio({
               <ExternalLink className="w-3.5 h-3.5 text-[#3B60E4] dark:text-[#7BA0FF]" />
               <span>DeepArena</span>
             </a>
-            <a
-              href={GITHUB_COPILOT_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#DDE3EE] dark:border-[#2C3342] text-xs font-medium text-[#1A1D26] dark:text-[#EFF2F7] hover:border-[#3B60E4] dark:hover:border-[#7BA0FF] transition-colors"
-            >
-              <Code2 className="w-3.5 h-3.5 text-[#3B60E4] dark:text-[#7BA0FF]" />
-              <span>Copilot</span>
-            </a>
             <button
               type="button"
               onClick={() => setShowAddinModal(true)}
@@ -695,15 +750,14 @@ export function PresentationStudio({
           </div>
         </div>
 
-        {/* Prompt & Code-to-PPTX Builder (No in-web PPT generation by LUNA) */}
+        {/* SlideSpeak & DeepArena Presentation Script Builder */}
         <div className="rounded-2xl border border-[#DDE3EE] dark:border-[#2C3342] bg-[#F8FAFC] dark:bg-[#1A1E27] p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="inline-grid grid-cols-3 gap-1 p-1 rounded-xl bg-[#F0F4F9] dark:bg-[#0D1016] border border-[#DDE3EE] dark:border-[#2C3342]">
+            <div className="inline-grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F0F4F9] dark:bg-[#0D1016] border border-[#DDE3EE] dark:border-[#2C3342]">
               {(
                 [
                   { id: 'slidespeak', label: 'SlideSpeak' },
                   { id: 'deeparena', label: 'DeepArena' },
-                  { id: 'copilot', label: 'Copilot' },
                 ] as const
               ).map((item) => (
                 <button
@@ -855,44 +909,53 @@ export function PresentationStudio({
             )}
           </div>
 
-          {/* Code Format Selector for GitHub Copilot and DeepArena */}
-          {codingMode && (
-            <div className="rounded-xl border border-[#DDE3EE] dark:border-[#2C3342] bg-white dark:bg-[#13161C] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-0.5 min-w-0">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1A1D26] dark:text-[#EFF2F7]">
-                  <Code2 className="w-3.5 h-3.5 text-[#3B60E4] dark:text-[#7BA0FF]" />
-                  <span>Code-to-PPTX Builder ({providerLabel})</span>
-                </div>
-                <p className="text-[11px] text-[#5A6375] dark:text-[#98A2B3]">
-                  Runs privately on your device with no web upload. This app cannot auto-sign into {providerLabel}, so copy the prompt or download the ready-to-run script below.
-                </p>
+          {/* Direct Backend PPTX Engine (/api/v1/presentations) */}
+          <div className="rounded-xl border border-[#3B5CE6]/30 bg-[#3B5CE6]/5 p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[#1A1D26] dark:text-[#EFF2F7] flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[#3B5CE6] dark:text-[#7BA0FF]" />
+                <span>Direct Editable PPTX Engine (PostgreSQL + PptxGenJS)</span>
               </div>
-              <div className="inline-grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#F0F4F9] dark:bg-[#0D1016] border border-[#DDE3EE] dark:border-[#2C3342] shrink-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setCodeFormat('python')}
-                  className={`px-3 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                    codeFormat === 'python'
-                      ? 'bg-white dark:bg-[#1A1E27] text-[#3B60E4] dark:text-[#9FB8FF] shadow-sm'
-                      : 'text-[#5A6375] dark:text-[#98A2B3]'
-                  }`}
+                  disabled={apiBusy || !topic.trim()}
+                  onClick={() => void handleCreateViaApi()}
+                  className="px-3 py-1.5 rounded-lg bg-[#3B5CE6] hover:bg-[#496BF0] disabled:opacity-50 text-white text-xs font-medium inline-flex items-center gap-1.5"
                 >
-                  Python (python-pptx)
+                  {apiBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                  Generate Editable Deck
                 </button>
-                <button
-                  type="button"
-                  onClick={() => setCodeFormat('node')}
-                  className={`px-3 py-1 rounded-md text-[11px] font-semibold transition-colors ${
-                    codeFormat === 'node'
-                      ? 'bg-white dark:bg-[#1A1E27] text-[#3B60E4] dark:text-[#9FB8FF] shadow-sm'
-                      : 'text-[#5A6375] dark:text-[#98A2B3]'
-                  }`}
-                >
-                  Node.js (pptxgenjs)
-                </button>
+                {apiPresentationId && (
+                  <a
+                    href={`/api/v1/presentations/${encodeURIComponent(apiPresentationId)}/export`}
+                    className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5" /> Export .PPTX (v{apiVersion})
+                  </a>
+                )}
               </div>
             </div>
-          )}
+            {apiPresentationId && (
+              <div className="flex flex-wrap gap-2">
+                <input
+                  type="text"
+                  value={apiEditInstruction}
+                  onChange={(e) => setApiEditInstruction(e.target.value)}
+                  placeholder="AI edit instruction (e.g. 'Add a pricing comparison slide' or 'Make bullets punchier')..."
+                  className="flex-1 min-w-[220px] px-3 py-1.5 rounded-lg border border-[#DDE3EE] dark:border-[#2C3342] bg-white dark:bg-[#13161C] text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={apiBusy || !apiEditInstruction.trim()}
+                  onClick={() => void handleEditViaApi()}
+                  className="px-3 py-1.5 rounded-lg border border-[#3B5CE6] text-[#2563EB] dark:text-[#8FB0FF] hover:bg-[#3B5CE6]/10 disabled:opacity-50 text-xs font-medium"
+                >
+                  Apply AI Edit
+                </button>
+              </div>
+            )}
+          </div>
 
           {/* Step 1: Copy-Paste Prompt */}
           <div className="space-y-1.5">
@@ -928,46 +991,6 @@ export function PresentationStudio({
             />
           </div>
 
-          {/* Ready-to-Run Local PPTX Script (for Copilot and DeepArena) */}
-          {codingMode && (
-            <div className="space-y-1.5 pt-1">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <span className="text-xs font-semibold text-[#1A1D26] dark:text-[#EFF2F7]">
-                    Ready-to-Run Script · {generatedScript.filename}
-                  </span>
-                  <span className="ms-2 text-[11px] font-mono text-[#5A6375] dark:text-[#98A2B3]">
-                    {generatedScript.runCommand}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleCopyScript}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#DDE3EE] dark:border-[#2C3342] bg-white dark:bg-[#13161C] text-xs font-medium text-[#1A1D26] dark:text-[#EFF2F7] hover:border-[#3B60E4]"
-                  >
-                    {scriptCopied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{scriptCopied ? 'Copied' : 'Copy Script'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDownloadScript}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#3B60E4] dark:border-[#7BA0FF] text-xs font-semibold text-[#3B60E4] dark:text-[#9FB8FF] hover:bg-[#3B60E4]/10"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download {codeFormat === 'python' ? '.py' : '.mjs'}</span>
-                  </button>
-                </div>
-              </div>
-              <textarea
-                readOnly
-                value={generatedScript.code}
-                rows={8}
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#DDE3EE] dark:border-[#2C3342] bg-[#0D1016] text-[#E2E8F0] text-[11px] font-mono focus:outline-none"
-              />
-            </div>
-          )}
-
           {/* Step 2: Paste Returned Slides -> Build & Download .PPTX */}
           <div className="space-y-2 pt-1">
             <label className="block text-xs font-semibold text-[#1A1D26] dark:text-[#EFF2F7]">
@@ -977,7 +1000,7 @@ export function PresentationStudio({
               value={returnText}
               onChange={(e) => setReturnText(e.target.value)}
               rows={5}
-              placeholder={'## Slide Title\n- Key point one\n- Key point two\n- Image: Visual description\n\nOr paste a JSON slide array from Copilot or DeepArena.'}
+              placeholder={'## Slide Title\n- Key point one\n- Key point two\n- Image: Visual description\n\nOr paste a slide outline from SlideSpeak or DeepArena.'}
               className="w-full px-3.5 py-2.5 rounded-xl border border-[#DDE3EE] dark:border-[#2C3342] bg-white dark:bg-[#13161C] text-xs font-mono text-[#1A1D26] dark:text-[#EFF2F7] focus:outline-none focus:border-[#3B60E4]"
             />
             <div className="flex flex-wrap items-center justify-end gap-2">

@@ -1,4 +1,5 @@
-import { clearGoogleAccessToken, getGoogleAccessToken } from './firebase';
+import { auth, clearGoogleAccessToken, getGoogleAccessToken } from './firebase';
+import { exportDocument } from '../services/document/documentExporter';
 import type {
   DocumentSection,
   DocumentSpec,
@@ -115,7 +116,7 @@ export function detectDirectFileIntent(text: string): 'pdf' | 'docx' | 'pptx' | 
   if (isPoliteCapabilityOnly) return null;
 
   const hasActionVerb =
-    /\b(create|generate|make|build|export|write|produce|draft|prepare|download|give me|convert|save|turn .* into)\b/i.test(
+    /\b(create|generate|make|build|design|export|write|produce|draft|prepare|download|give me|convert|save|turn .* into)\b/i.test(
       normalized,
     ) ||
     /(انشئ|أنشئ|اعمل|اكتب|اصنع|صمم|جهز|حول|صدر|ملف|تقرير|عرض)/i.test(normalized);
@@ -139,6 +140,153 @@ export function detectDirectFileIntent(text: string): 'pdf' | 'docx' | 'pptx' | 
   }
 
   return null;
+}
+
+export function cleanPresentationTopic(prompt: string): string {
+  const raw = (prompt || '').trim();
+  if (!raw) return 'Presentation';
+  const cleaned = raw
+    .replace(/^(?:hey|hi|ok|okay|please)[,\s]+/i, '')
+    .replace(
+      /^(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?(?:ask|tell)\s+(?:deeparena|luna(?:\s*ai)?)\s+to\s+/i,
+      '',
+    )
+    .replace(/^(?:ask|tell)\s+(?:deeparena|luna(?:\s*ai)?)\s+to\s+/i, '')
+    .replace(/^(?:deeparena|luna(?:\s*ai)?)[,:\s]+/i, '')
+    .replace(/^(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?/i, '')
+    .replace(
+      /^(?:please\s+)?(?:make|create|generate|build|design|draft|prepare|produce|give|export)\s+(?:me\s+|us\s+)?/i,
+      '',
+    )
+    .replace(
+      /^(?:a|an|the)\s+(?:\d+\s*[-\s]?slides?\s+)?(?:editable\s+|professional\s+|modern\s+|corporate\s+|minimalist\s+|academic\s+|creative\s+|educational\s+|scientific\s+)?(?:powerpoint|pptx|ppt|slide\s+deck|slides|presentation)(?:\s+deck|\s+file)?\s*/i,
+      '',
+    )
+    .replace(/^(?:about|on|for|regarding|covering|titled|called)\s+/i, '')
+    .replace(/\s+(?:in|with|using)\s+deeparena\b.*$/i, '')
+    .trim();
+  return cleaned.length >= 3 ? cleaned : raw;
+}
+
+export function parsePresentationOptions(prompt: string): {
+  topic: string;
+  slideCount: number;
+  theme: PresentationSpec['theme'];
+} {
+  const lower = (prompt || '').toLowerCase();
+  const countMatch = lower.match(/\b(\d{1,2})\s*[-\s]?slides?\b/);
+  const slideCount = countMatch ? Math.min(14, Math.max(4, Number(countMatch[1]))) : 7;
+
+  let theme: PresentationSpec['theme'] = 'modern';
+  if (/\bcorporate|business|executive\b/.test(lower)) theme = 'corporate';
+  else if (/\bminimalist|minimal|clean\b/.test(lower)) theme = 'minimalist';
+  else if (/\bacademic|university|lecture|thesis\b/.test(lower)) theme = 'academic';
+  else if (/\bcreative|bold|colorful\b/.test(lower)) theme = 'creative';
+  else if (/\beducational|school|classroom|lesson\b/.test(lower)) theme = 'educational';
+  else if (/\bscientific|science|lab|research\b/.test(lower)) theme = 'scientific';
+
+  return { topic: cleanPresentationTopic(prompt), slideCount, theme };
+}
+
+export function slugifyPptxFilename(title: string): string {
+  const slug = (title || 'presentation')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return `${slug || 'presentation'}.pptx`;
+}
+
+export async function generateApprovedPresentation({
+  spec,
+  topic,
+  slideCount,
+  theme,
+  language,
+  autoDownload = true,
+}: {
+  spec: PresentationSpec;
+  topic: string;
+  slideCount: number;
+  theme: PresentationSpec['theme'];
+  language?: LanguageCode | 'auto';
+  autoDownload?: boolean;
+}): Promise<GeneratedChatFile> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  try {
+    const idToken = await auth.currentUser?.getIdToken();
+    if (idToken) headers.Authorization = `Bearer ${idToken}`;
+  } catch {
+    // Guest access supported
+  }
+
+  const res = await fetch('/api/v1/presentations/create', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      topic: spec.title || topic,
+      slideCount: spec.slides?.length || slideCount,
+      theme: spec.theme || theme,
+      language: language && language !== 'auto' ? language : undefined,
+      includeImages: true,
+      spec,
+    }),
+  });
+  const data = await res.json().catch(() => ({} as Record<string, unknown>));
+  if (!res.ok) {
+    throw new Error((data.error as string) || 'Failed to build PowerPoint presentation.');
+  }
+
+  const pres = (data.presentation as PresentationSpec) || spec;
+  const presentationId = typeof data.id === 'string' && data.id ? data.id : undefined;
+  const exportUrl =
+    typeof data.exportUrl === 'string' && data.exportUrl
+      ? data.exportUrl
+      : presentationId
+        ? `/api/v1/presentations/${encodeURIComponent(presentationId)}/export`
+        : undefined;
+  const modelUsed =
+    typeof data.modelUsed === 'string' && data.modelUsed.trim() ? data.modelUsed : undefined;
+  const filename = slugifyPptxFilename(pres?.title || topic);
+
+  let sizeBytes = 0;
+  let blob: Blob | null = null;
+  if (exportUrl) {
+    const exportRes = await fetch(exportUrl);
+    if (exportRes.ok) {
+      blob = await exportRes.blob();
+      sizeBytes = blob.size;
+    }
+  }
+  if (!blob) {
+    const fallbackRes = await fetch('/api/presentations/export', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ format: 'pptx', presentation: pres }),
+    });
+    if (fallbackRes.ok) {
+      blob = await fallbackRes.blob();
+      sizeBytes = blob.size;
+    }
+  }
+
+  if (autoDownload && blob) {
+    triggerBlobDownload(blob, filename);
+  }
+
+  const slideTotal = pres?.slides?.length || slideCount;
+  return {
+    format: 'pptx',
+    filename,
+    title: pres?.title || topic,
+    sizeBytes,
+    summary: `${slideTotal} editable slides · ${pres?.theme || theme} theme · visuals, charts & speaker notes`,
+    sources: [],
+    modelUsed,
+    presentationSpec: pres,
+    presentationId,
+    exportUrl,
+  };
 }
 
 export function detectHideLunaBranding(text: string): boolean {
@@ -201,7 +349,87 @@ export async function generateDirectFile({
   useWebSearch?: boolean;
   autoDownload?: boolean;
 }): Promise<GeneratedChatFile> {
-  const googleToken = format === 'pptx' ? getGoogleAccessToken() : null;
+  if (format === 'pptx') {
+    const opts = parsePresentationOptions(prompt);
+    const topicWithContext = contextText
+      ? `${opts.topic}\n\nReference context:\n${contextText.slice(0, 3000)}`
+      : opts.topic;
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (idToken) headers.Authorization = `Bearer ${idToken}`;
+    } catch {
+      // Guest access supported by /api/v1/presentations/create
+    }
+
+    const res = await fetch('/api/v1/presentations/create', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        topic: topicWithContext,
+        slideCount: opts.slideCount,
+        theme: opts.theme,
+        language: language && language !== 'auto' ? language : undefined,
+        includeImages: true,
+      }),
+    });
+    const data = await res.json().catch(() => ({} as Record<string, unknown>));
+    if (!res.ok) {
+      throw new Error((data.error as string) || 'Failed to generate PowerPoint presentation.');
+    }
+
+    const pres = data.presentation as PresentationSpec;
+    const presentationId = typeof data.id === 'string' && data.id ? data.id : undefined;
+    const exportUrl =
+      typeof data.exportUrl === 'string' && data.exportUrl
+        ? data.exportUrl
+        : presentationId
+          ? `/api/v1/presentations/${encodeURIComponent(presentationId)}/export`
+          : undefined;
+    const modelUsed =
+      typeof data.modelUsed === 'string' && data.modelUsed.trim() ? data.modelUsed : undefined;
+    const filename = slugifyPptxFilename(pres?.title || opts.topic);
+
+    let sizeBytes = 0;
+    let blob: Blob | null = null;
+    if (exportUrl) {
+      const exportRes = await fetch(exportUrl);
+      if (exportRes.ok) {
+        blob = await exportRes.blob();
+        sizeBytes = blob.size;
+      }
+    }
+    if (!blob && pres) {
+      const fallbackRes = await fetch('/api/presentations/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format: 'pptx', presentation: pres }),
+      });
+      if (fallbackRes.ok) {
+        blob = await fallbackRes.blob();
+        sizeBytes = blob.size;
+      }
+    }
+
+    if (autoDownload && blob) {
+      triggerBlobDownload(blob, filename);
+    }
+
+    const slideTotal = pres?.slides?.length || opts.slideCount;
+    return {
+      format: 'pptx',
+      filename,
+      title: pres?.title || opts.topic,
+      sizeBytes,
+      summary: `${slideTotal} editable slides · ${pres?.theme || opts.theme} theme · visuals, charts & speaker notes`,
+      sources: [],
+      modelUsed,
+      presentationSpec: pres,
+      presentationId,
+      exportUrl,
+    };
+  }
 
   const res = await fetch('/api/direct/generate', {
     method: 'POST',
@@ -213,7 +441,7 @@ export async function generateDirectFile({
       contextText,
       useWebSearch,
       hideLunaBranding: detectHideLunaBranding(prompt),
-      skipBinary: Boolean(googleToken && format === 'pptx'),
+      skipBinary: false,
     }),
   });
   const data = await res.json().catch(() => ({} as Record<string, unknown>));
@@ -221,10 +449,10 @@ export async function generateDirectFile({
     throw new Error((data.error as string) || `Failed to generate ${format.toUpperCase()} file.`);
   }
 
-  let fileBase64 = String(data.fileBase64 || '');
-  let mimeType = String(data.mimeType || 'application/octet-stream');
-  let filename = String(data.filename || `luna-output.${format}`);
-  let sizeBytes = Number(data.sizeBytes || 0);
+  const fileBase64 = String(data.fileBase64 || '');
+  const mimeType = String(data.mimeType || 'application/octet-stream');
+  const filename = String(data.filename || `luna-output.${format}`);
+  const sizeBytes = Number(data.sizeBytes || 0);
   const modelUsed = typeof data.modelUsed === 'string' && data.modelUsed.trim() ? data.modelUsed : undefined;
   const sources =
     format === 'pdf'
@@ -232,67 +460,6 @@ export async function generateDirectFile({
       : Array.isArray(data.sources)
         ? (data.sources as Array<{ title: string; uri: string }>)
         : [];
-
-  if (format === 'pptx') {
-    const pres = data.presentation as PresentationSpec;
-    let googlePresentationId: string | undefined;
-    let googleSlidesUrl: string | undefined;
-
-    if (googleToken && pres) {
-      try {
-        const slidesRes = await createGoogleSlidesAndExportPptx(pres, googleToken);
-        googlePresentationId = slidesRes.presentationId;
-        googleSlidesUrl = slidesRes.googleSlidesUrl;
-        pres.googlePresentationId = googlePresentationId;
-        pres.googleSlidesUrl = googleSlidesUrl;
-        fileBase64 = slidesRes.fileBase64;
-        mimeType = slidesRes.mimeType;
-        filename = slidesRes.filename;
-        sizeBytes = slidesRes.sizeBytes;
-      } catch {
-        // Fallback to local PPTX export if Google token expired or Slides API failed
-        const fallbackRes = await fetch('/api/presentations/export', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ format: 'pptx', presentation: pres }),
-        });
-        if (fallbackRes.ok) {
-          const blob = await fallbackRes.blob();
-          sizeBytes = blob.size;
-          if (autoDownload) {
-            triggerBlobDownload(blob, filename);
-          }
-          return {
-            format: 'pptx',
-            filename,
-            title: pres?.title || prompt.slice(0, 80),
-            sizeBytes,
-            summary: `${pres?.slides?.length || 0} slides · ${pres?.theme || 'modern'} theme`,
-            sources,
-            presentationSpec: pres,
-          };
-        }
-      }
-    }
-
-    if (autoDownload && fileBase64) {
-      triggerBase64Download(fileBase64, mimeType, filename);
-    }
-
-    return {
-      format: 'pptx',
-      filename,
-      title: pres?.title || prompt.slice(0, 80),
-      sizeBytes,
-      summary: googleSlidesUrl
-        ? `${pres?.slides?.length || 0} slides · Generated with Google Slides`
-        : `${pres?.slides?.length || 0} slides · ${pres?.theme || 'modern'} theme`,
-      sources,
-      presentationSpec: pres,
-      googlePresentationId,
-      googleSlidesUrl,
-    };
-  }
 
   if (autoDownload && fileBase64) {
     triggerBase64Download(fileBase64, mimeType, filename);
@@ -413,34 +580,41 @@ export function markdownToPresentationSpec(
 }
 
 export async function exportExistingChatFile(file: GeneratedChatFile): Promise<void> {
-  if (file.format === 'pptx' && file.presentationSpec) {
-    const token = getGoogleAccessToken();
-    if (file.googlePresentationId && token) {
+  if (file.format === 'pptx') {
+    if (file.exportUrl) {
       try {
-        await downloadGoogleSlidesPptx(file.googlePresentationId, file.filename, token);
-        return;
+        const res = await fetch(file.exportUrl);
+        if (res.ok) {
+          triggerBlobDownload(await res.blob(), file.filename);
+          return;
+        }
       } catch {
         // Fallback below
       }
     }
-    const res = await fetch('/api/presentations/export', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ format: 'pptx', presentation: file.presentationSpec }),
-    });
-    if (!res.ok) throw new Error('Failed to export PowerPoint file.');
-    triggerBlobDownload(await res.blob(), file.filename);
-    return;
+    if (file.presentationSpec) {
+      const token = getGoogleAccessToken();
+      if (file.googlePresentationId && token) {
+        try {
+          await downloadGoogleSlidesPptx(file.googlePresentationId, file.filename, token);
+          return;
+        } catch {
+          // Fallback below
+        }
+      }
+      const res = await fetch('/api/presentations/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ format: 'pptx', presentation: file.presentationSpec }),
+      });
+      if (!res.ok) throw new Error('Failed to export PowerPoint file.');
+      triggerBlobDownload(await res.blob(), file.filename);
+      return;
+    }
   }
 
-  if (file.documentSpec) {
-    const res = await fetch('/api/documents/export', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ format: file.format, document: file.documentSpec }),
-    });
-    if (!res.ok) throw new Error(`Failed to export ${file.format.toUpperCase()} file.`);
-    triggerBlobDownload(await res.blob(), file.filename);
+  if (file.documentSpec && (file.format === 'pdf' || file.format === 'docx')) {
+    await exportDocument(file.format, file.documentSpec, file.filename);
   }
 }
 
@@ -478,12 +652,6 @@ export async function exportMarkdownMessageDirectly(
   }
 
   const document = markdownToDocumentSpec(cleanTitle, markdown, language);
-  const res = await fetch('/api/documents/export', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ format, document }),
-  });
-  if (!res.ok) throw new Error(`${format.toUpperCase()} export failed.`);
-  triggerBlobDownload(await res.blob(), `${slug}.${format}`);
+  await exportDocument(format, document, `${slug}.${format}`);
   return {};
 }

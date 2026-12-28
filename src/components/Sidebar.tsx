@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   Check,
-  Code2,
   Compass,
+  Cpu,
   FileSearch,
   Film,
   Filter,
-  Globe,
   Hexagon,
+  Image as ImageIcon,
+  KeyRound,
   Layers,
   LayoutGrid,
   ListTodo,
@@ -18,12 +20,13 @@ import {
   Pencil,
   Pin,
   PinOff,
-  Plus,
+  Scale,
   Search,
   Settings,
   SquarePen,
   Terminal,
   Trash2,
+  Wand2,
   X,
 } from 'lucide-react';
 import { LunaLogo } from './LunaLogo';
@@ -95,22 +98,26 @@ export function Sidebar({
     label: string;
     icon: typeof LayoutGrid;
   }> = [
+    { id: 'arena', label: 'Arena', icon: Scale },
+    { id: 'models', label: 'Models', icon: Cpu },
+    { id: 'images', label: 'Images', icon: ImageIcon },
     { id: 'documents', label: 'Library', icon: LayoutGrid },
     { id: 'presentations', label: 'Presentations', icon: Layers },
+    { id: 'humanizer', label: labels.textHumanizer, icon: Wand2 },
+    { id: 'data', label: 'Data Analysis', icon: BarChart3 },
+    { id: 'api', label: 'API & Docs', icon: KeyRound },
     { id: 'promo', label: 'Ad Studio', icon: Film },
   ];
 
   const moreItems: Array<{
     id: WorkspaceMode;
     label: string;
-    icon: typeof Code2;
+    icon: typeof LayoutGrid;
   }> = [
     { id: 'python', label: labels.pythonCompiler, icon: Terminal },
-    { id: 'coding', label: labels.codingAgent, icon: Code2 },
     { id: 'research', label: labels.deepResearch, icon: Compass },
     { id: 'planning', label: labels.planningMode, icon: ListTodo },
     { id: 'files', label: labels.fileAnalysis, icon: FileSearch },
-    { id: 'websites', label: labels.websiteBuilder, icon: Globe },
   ];
 
   const filteredConversations = useMemo(() => {
@@ -438,26 +445,26 @@ export function Sidebar({
           )}
         </nav>
 
-        {/* Workspaces Section (mirrors "Notebooks" in reference layout) */}
+        {/* Quick Tool Shortcut */}
         {!collapsed && (
           <div className="space-y-1">
             <div className="px-3 text-[11.5px] font-medium text-[#6B7280] dark:text-[#8E939C]">
-              Workspaces
+              Quick Tools
             </div>
             <button
               type="button"
               onClick={() => {
-                onSelectMode('websites');
+                onSelectMode('python');
                 onCloseMobile();
               }}
               className={`w-full flex items-center px-3 gap-3 py-1.5 rounded-full text-[13.5px] transition-colors duration-150 ${
-                mode === 'websites'
+                mode === 'python'
                   ? 'bg-[#E5E7EB] dark:bg-[#232325] text-[#111827] dark:text-white font-medium'
                   : 'text-[#374151] dark:text-[#E2E4E9] hover:bg-[#E8EAED] dark:hover:bg-[#1E1F21]'
               }`}
             >
-              <Plus className="w-4 h-4 shrink-0" />
-              <span className="truncate">New website</span>
+              <Terminal className="w-4 h-4 shrink-0" />
+              <span className="truncate">{labels.pythonCompiler}</span>
             </button>
           </div>
         )}

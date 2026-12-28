@@ -1,4 +1,4 @@
-import { normalizeApiKey, parseApiKeyList, schemaToCompactHint } from './openai.ts';
+import { normalizeApiKey, parseApiKeyList, schemaToCompactHint } from './apiUtils.ts';
 
 export const GROQ_FAST_MODEL = 'openai/gpt-oss-20b';
 export const GROQ_PRO_MODEL = 'openai/gpt-oss-120b';

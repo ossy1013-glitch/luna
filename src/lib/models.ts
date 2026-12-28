@@ -1,4 +1,4 @@
-export type LunaModelProvider = 'gemini' | 'openai' | 'groq' | 'ai';
+export type LunaModelProvider = 'gemini' | 'groq' | 'ai';
 
 export interface LunaModelInfo {
   id: string;
@@ -28,24 +28,6 @@ export const LUNA_MODELS: LunaModelInfo[] = [
     provider: 'gemini',
     tier: 'Deep',
     description: 'Advanced Gemini reasoning for complex synthesis, architecture, and analysis',
-  },
-  {
-    id: 'gpt-4o-mini',
-    label: 'Luna Mini',
-    shortLabel: 'Luna Mini',
-    engineName: 'GPT-4o mini',
-    provider: 'openai',
-    tier: 'Fast',
-    description: 'Fast, reliable LUNA intelligence for daily chat, coding, and writing',
-  },
-  {
-    id: 'gpt-4o',
-    label: 'Luna Pro',
-    shortLabel: 'Luna Pro',
-    engineName: 'GPT-4o',
-    provider: 'openai',
-    tier: 'Pro',
-    description: 'Flagship LUNA intelligence for complex reasoning, coding, and synthesis',
   },
   {
     id: 'openai/gpt-oss-20b',
@@ -117,17 +99,6 @@ export function getLunaModelInfo(modelId?: string): LunaModelInfo {
         provider: 'gemini',
         tier: 'AI',
         description: 'Gemini answering model',
-      };
-    }
-    if (/^gpt-/i.test(clean)) {
-      return {
-        id: clean,
-        label: 'LUNA OpenAI',
-        shortLabel: clean,
-        engineName: clean,
-        provider: 'openai',
-        tier: 'AI',
-        description: 'OpenAI answering model',
       };
     }
     return {

@@ -58,6 +58,10 @@ export interface DocumentSpec {
   docType?: string;
   executiveSummary?: string;
   hideLunaBranding?: boolean;
+  template?: string;
+  pageSize?: 'A4' | 'LETTER';
+  fontFamily?: 'sans' | 'serif' | 'arabic';
+  fontSize?: number;
   sections: DocumentSection[];
   sources?: Array<{ title: string; uri: string }>;
 }

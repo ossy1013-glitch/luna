@@ -16,11 +16,17 @@ import {
   subscribeConversations,
   subscribeMessages,
   subscribePlans,
-  subscribeProjects,
-  subscribePublishedSites,
   updateConversationRecord,
 } from './lib/firebase';
-import { detectDirectFileIntent, generateDirectFile } from './lib/exportHelper';
+import {
+  detectDirectFileIntent,
+  generateApprovedPresentation,
+  generateDirectFile,
+  markdownToPresentationSpec,
+  parsePresentationOptions,
+} from './lib/exportHelper';
+import { DEEPARENA_APP_URL } from './lib/pptCodeBuilder';
+import { SLIDESPEAK_APP_URL } from './lib/slidespeak';
 import { t } from './i18n/translations';
 import { Sidebar } from './components/Sidebar';
 import { ChatWorkspace, type ChatOutputTarget } from './components/ChatWorkspace';
@@ -32,15 +38,14 @@ import type {
   ChatAttachment,
   ChatMessage,
   Citation,
-  CodingProject,
   Conversation,
   DocumentSpec,
   ExecutionPlan,
   GeneratedArtifact,
   GeneratedChatFile,
   LanguageCode,
+  PptWorkflowProvider,
   PresentationSpec,
-  PublishedSite,
   ThemeMode,
   ThinkingDepth,
   UserPreferences,
@@ -54,11 +59,8 @@ const PlanningWorkspace = lazy(() =>
 const ResearchWorkspace = lazy(() =>
   import('./components/ResearchWorkspace').then((m) => ({ default: m.ResearchWorkspace })),
 );
-const CodingAgentWorkspace = lazy(() =>
-  import('./components/CodingAgentWorkspace').then((m) => ({ default: m.CodingAgentWorkspace })),
-);
-const WebsiteBuilderWorkspace = lazy(() =>
-  import('./components/WebsiteBuilderWorkspace').then((m) => ({ default: m.WebsiteBuilderWorkspace })),
+const HumanizerWorkspace = lazy(() =>
+  import('./components/HumanizerWorkspace').then((m) => ({ default: m.HumanizerWorkspace })),
 );
 const DocumentStudio = lazy(() =>
   import('./components/DocumentStudio').then((m) => ({ default: m.DocumentStudio })),
@@ -74,6 +76,21 @@ const PromoStudio = lazy(() =>
 );
 const PythonCompilerWorkspace = lazy(() =>
   import('./components/PythonCompilerWorkspace').then((m) => ({ default: m.PythonCompilerWorkspace })),
+);
+const ArenaWorkspace = lazy(() =>
+  import('./components/ArenaWorkspace').then((m) => ({ default: m.ArenaWorkspace })),
+);
+const ModelDirectoryWorkspace = lazy(() =>
+  import('./components/ModelDirectoryWorkspace').then((m) => ({ default: m.ModelDirectoryWorkspace })),
+);
+const ImageStudioWorkspace = lazy(() =>
+  import('./components/ImageStudioWorkspace').then((m) => ({ default: m.ImageStudioWorkspace })),
+);
+const DataAnalysisWorkspace = lazy(() =>
+  import('./components/DataAnalysisWorkspace').then((m) => ({ default: m.DataAnalysisWorkspace })),
+);
+const ApiDashboardWorkspace = lazy(() =>
+  import('./components/ApiDashboardWorkspace').then((m) => ({ default: m.ApiDashboardWorkspace })),
 );
 
 const GUEST_CONVS_STORAGE_KEY = 'luna_guest_conversations_v1';
@@ -184,8 +201,6 @@ export default function App() {
     message: ChatMessage;
   } | null>(null);
 
-  const [projects, setProjects] = useState<CodingProject[]>([]);
-  const [publishedSites, setPublishedSites] = useState<PublishedSite[]>([]);
   const [plans, setPlans] = useState<ExecutionPlan[]>([]);
   const [artifacts, setArtifacts] = useState<GeneratedArtifact[]>([]);
 
@@ -201,6 +216,7 @@ export default function App() {
   const [studioDeckHandoff, setStudioDeckHandoff] = useState<{
     spec: PresentationSpec;
     key: number;
+    id?: string;
   } | null>(null);
 
   const isVerifiedCloud = Boolean(firebaseUser && firebaseUser.emailVerified);
@@ -257,8 +273,6 @@ export default function App() {
         setUserProfile(null);
         setCloudConversations([]);
         setCloudMessages([]);
-        setProjects([]);
-        setPublishedSites([]);
         setPlans([]);
         setArtifacts([]);
       }
@@ -272,14 +286,10 @@ export default function App() {
     if (!firebaseUser || !firebaseUser.emailVerified) return;
     const uid = firebaseUser.uid;
     const unsubConvs = subscribeConversations(uid, setCloudConversations);
-    const unsubProjects = subscribeProjects(uid, setProjects);
-    const unsubSites = subscribePublishedSites(uid, setPublishedSites);
     const unsubPlans = subscribePlans(uid, setPlans);
     const unsubArtifacts = subscribeArtifacts(uid, setArtifacts);
     return () => {
       unsubConvs();
-      unsubProjects();
-      unsubSites();
       unsubPlans();
       unsubArtifacts();
     };
@@ -636,7 +646,10 @@ export default function App() {
       id: assistantMsgId,
       conversationId: convId,
       role: 'assistant',
-      content: `Searching live sources and generating your **${formatLabel}** file directly...`,
+      content:
+        format === 'pptx'
+          ? 'Building your editable **PowerPoint (.pptx)** deck with visuals, charts, and speaker notes...'
+          : `Searching live sources and generating your **${formatLabel}** file directly...`,
       model,
       createdAt: Date.now(),
     };
@@ -669,7 +682,9 @@ export default function App() {
 
       finalText = generatedFile.googleSlidesUrl
         ? `Created your presentation in **Google Slides** and exported **${generatedFile.filename}**.${sourceNote}\n\n${generatedFile.summary}`
-        : `Generated **${generatedFile.filename}** (${formatLabel}) and started the download.${sourceNote}\n\n${generatedFile.summary}`;
+        : format === 'pptx' && generatedFile.presentationId
+          ? `Created editable presentation **${generatedFile.filename}** (ID: \`${generatedFile.presentationId}\`) and started the download.\n\n${generatedFile.summary} — open it in **Presentation Studio** anytime to apply AI edits and re-export.`
+          : `Generated **${generatedFile.filename}** (${formatLabel}) and started the download.${sourceNote}\n\n${generatedFile.summary}`;
 
       if (isVerifiedCloud && firebaseUser) {
         await saveArtifactRecord(
@@ -680,7 +695,10 @@ export default function App() {
             summary: generatedFile.summary.slice(0, 400),
             metadata:
               format === 'pptx'
-                ? { presentation: generatedFile.presentationSpec }
+                ? {
+                    presentation: generatedFile.presentationSpec,
+                    ...(generatedFile.presentationId ? { presentationId: generatedFile.presentationId } : {}),
+                  }
                 : { document: generatedFile.documentSpec },
           },
           firebaseUser.uid,
@@ -741,6 +759,375 @@ export default function App() {
     } else if (!finalText.startsWith('Error: ')) {
       void maybeGenerateThematicTitle(convId, [...history, finalAssistantMsg]);
     }
+  };
+
+  const updateChatMessageById = (
+    convId: string,
+    msgId: string,
+    updater: (msg: ChatMessage) => ChatMessage,
+    persistCloud = false,
+  ) => {
+    let updatedMessage: ChatMessage | null = null;
+    if (!isVerifiedCloud) {
+      setGuestMessagesMap((prev) => ({
+        ...prev,
+        [convId]: (prev[convId] || []).map((m) => {
+          if (m.id !== msgId) return m;
+          updatedMessage = updater(m);
+          return updatedMessage;
+        }),
+      }));
+    } else {
+      setCloudMessages((prev) =>
+        prev.map((m) => {
+          if (m.id !== msgId) return m;
+          updatedMessage = updater(m);
+          return updatedMessage;
+        }),
+      );
+      if (persistCloud && firebaseUser && updatedMessage) {
+        void saveMessageRecord(updatedMessage, firebaseUser.uid).catch(() => {});
+      }
+    }
+  };
+
+  const handlePptUpdateScriptDraft = (messageId: string, scriptText: string) => {
+    if (!activeConversationId) return;
+    updateChatMessageById(
+      activeConversationId,
+      messageId,
+      (m) =>
+        m.pptWorkflow ? { ...m, pptWorkflow: { ...m.pptWorkflow, scriptText } } : m,
+      false,
+    );
+  };
+
+  const handlePptChooseProvider = async (
+    messageId: string,
+    provider: PptWorkflowProvider,
+    explicitConvId?: string,
+    explicitMessage?: ChatMessage,
+  ) => {
+    const convId = explicitConvId || activeConversationId;
+    if (!convId) return;
+    const targetMsg =
+      explicitMessage || activeMessages.find((m) => m.id === messageId);
+    const wf = targetMsg?.pptWorkflow;
+    if (!wf) return;
+
+    const providerLabel = provider === 'slidespeak' ? 'SlideSpeak' : 'DeepArena';
+    updateChatMessageById(
+      convId,
+      messageId,
+      (m) => ({
+        ...m,
+        content: `Preparing a plain-language slide script for **${providerLabel}**...`,
+        pptWorkflow: {
+          ...(m.pptWorkflow || wf),
+          provider,
+          stage: 'generating-script',
+          error: undefined,
+          statusNote: undefined,
+        },
+      }),
+      false,
+    );
+
+    try {
+      const res = await fetch('/api/presentations/script', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          topic: wf.topic,
+          provider,
+          slideCount: wf.slideCount,
+          theme: wf.theme,
+          language: 'auto',
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        scriptText?: string;
+        presentation?: PresentationSpec;
+        slideSpeakConfigured?: boolean;
+        modelUsed?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.scriptText || !data.presentation) {
+        throw new Error(data.error || 'Could not generate presentation script.');
+      }
+
+      const slideTotal = data.presentation.slides?.length || wf.slideCount;
+      updateChatMessageById(
+        convId,
+        messageId,
+        (m) => ({
+          ...m,
+          model: data.modelUsed || m.model,
+          content: `I prepared a **${slideTotal}-slide script** for **${providerLabel}** about **${wf.topic}**.\n\nReview or edit it below. When you're happy with it, click **Approve & Build PPTX** (or reply \`approve\`) and I'll build and export your downloadable **.PPTX**.`,
+          pptWorkflow: {
+            ...(m.pptWorkflow || wf),
+            provider,
+            stage: 'awaiting-approval',
+            scriptText: data.scriptText,
+            presentationSpec: data.presentation,
+            slideSpeakConfigured: Boolean(data.slideSpeakConfigured),
+            error: undefined,
+          },
+        }),
+        true,
+      );
+    } catch (err) {
+      const errMsg =
+        err instanceof Error ? err.message : 'Unable to generate presentation script.';
+      updateChatMessageById(
+        convId,
+        messageId,
+        (m) => ({
+          ...m,
+          content: `Could not draft the **${providerLabel}** script: ${errMsg}`,
+          pptWorkflow: {
+            ...(m.pptWorkflow || wf),
+            provider,
+            stage: 'error',
+            error: errMsg,
+          },
+        }),
+        false,
+      );
+    }
+  };
+
+  const handlePptApproveScript = async (
+    messageId: string,
+    editedScript: string,
+    explicitConvId?: string,
+    explicitMessage?: ChatMessage,
+  ) => {
+    const convId = explicitConvId || activeConversationId;
+    if (!convId) return;
+    const targetMsg =
+      explicitMessage || activeMessages.find((m) => m.id === messageId);
+    const wf = targetMsg?.pptWorkflow;
+    if (!wf) return;
+
+    const provider: PptWorkflowProvider = wf.provider || 'deeparena';
+    const providerLabel = provider === 'slidespeak' ? 'SlideSpeak' : 'DeepArena';
+    const trimmedEdited = editedScript.trim();
+    const trimmedOriginal = (wf.scriptText || '').trim();
+
+    let finalSpec: PresentationSpec;
+    if (wf.presentationSpec && trimmedEdited === trimmedOriginal) {
+      finalSpec = wf.presentationSpec;
+    } else if (trimmedEdited) {
+      const reparsed = markdownToPresentationSpec(
+        wf.presentationSpec?.title || wf.topic,
+        trimmedEdited,
+        preferences.language,
+      );
+      finalSpec = {
+        ...reparsed,
+        theme: wf.presentationSpec?.theme || wf.theme,
+        title: wf.presentationSpec?.title || reparsed.title || wf.topic,
+      };
+    } else if (wf.presentationSpec) {
+      finalSpec = wf.presentationSpec;
+    } else {
+      return;
+    }
+
+    updateChatMessageById(
+      convId,
+      messageId,
+      (m) => ({
+        ...m,
+        content: `Script approved! Building your **${providerLabel}** presentation and exporting the downloadable **.PPTX**...`,
+        pptWorkflow: {
+          ...(m.pptWorkflow || wf),
+          provider,
+          stage: 'building',
+          scriptText: editedScript,
+          presentationSpec: finalSpec,
+          error: undefined,
+          statusNote:
+            provider === 'slidespeak' && wf.slideSpeakConfigured
+              ? 'Sending approved script to SlideSpeak and preparing your .PPTX...'
+              : `Building your approved script into an editable ${providerLabel} .PPTX with visuals, charts, and speaker notes...`,
+        },
+      }),
+      false,
+    );
+
+    try {
+      let generatedFile: GeneratedChatFile;
+      let externalUrl =
+        provider === 'slidespeak' ? SLIDESPEAK_APP_URL : DEEPARENA_APP_URL;
+      let statusNote = '';
+      let finalContent = '';
+
+      if (provider === 'slidespeak' && wf.slideSpeakConfigured) {
+        const startRes = await fetch('/api/slidespeak/transform', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ presentation: finalSpec, fetchImages: true }),
+        });
+        const startData = (await startRes.json().catch(() => ({}))) as {
+          taskId?: string;
+          error?: string;
+        };
+        if (!startRes.ok || !startData.taskId) {
+          throw new Error(startData.error || 'Failed to start SlideSpeak generation.');
+        }
+
+        let requestId = '';
+        for (let attempt = 0; attempt < 45; attempt++) {
+          await new Promise((r) => window.setTimeout(r, 2000));
+          const statusRes = await fetch(
+            `/api/slidespeak/status/${encodeURIComponent(startData.taskId)}`,
+          );
+          const statusData = (await statusRes.json().catch(() => ({}))) as {
+            status?: string;
+            requestId?: string;
+            error?: string;
+          };
+          if (!statusRes.ok) {
+            throw new Error(statusData.error || 'SlideSpeak status check failed.');
+          }
+          if (statusData.status === 'FAILURE' || statusData.status === 'FAILED') {
+            throw new Error('SlideSpeak could not generate the presentation.');
+          }
+          if (statusData.status === 'SUCCESS' && statusData.requestId) {
+            requestId = statusData.requestId;
+            break;
+          }
+        }
+        if (!requestId) {
+          throw new Error('SlideSpeak timed out while building the presentation.');
+        }
+
+        const dlRes = await fetch(
+          `/api/slidespeak/download/${encodeURIComponent(requestId)}`,
+        );
+        const dlData = (await dlRes.json().catch(() => ({}))) as {
+          url?: string;
+          error?: string;
+        };
+        if (!dlRes.ok || !dlData.url) {
+          throw new Error(dlData.error || 'Failed to get SlideSpeak download link.');
+        }
+
+        externalUrl = dlData.url;
+        const a = document.createElement('a');
+        a.href = dlData.url;
+        a.download = `${(finalSpec.title || wf.topic).toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'slidespeak-deck'}.pptx`;
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+
+        generatedFile = await generateApprovedPresentation({
+          spec: finalSpec,
+          topic: wf.topic,
+          slideCount: finalSpec.slides?.length || wf.slideCount,
+          theme: finalSpec.theme || wf.theme,
+          language: 'auto',
+          autoDownload: false,
+        });
+        statusNote = 'Built on SlideSpeak from your approved script and started the .PPTX download.';
+        finalContent = `Your **SlideSpeak** presentation **${generatedFile.filename}** is ready and downloading now.`;
+      } else {
+        generatedFile = await generateApprovedPresentation({
+          spec: finalSpec,
+          topic: wf.topic,
+          slideCount: finalSpec.slides?.length || wf.slideCount,
+          theme: finalSpec.theme || wf.theme,
+          language: 'auto',
+          autoDownload: true,
+        });
+
+        if (provider === 'slidespeak') {
+          statusNote =
+            'SlideSpeak API key is not configured on this server yet, so your editable .PPTX was generated directly from your approved script and downloaded. You can also copy the script and open SlideSpeak.';
+          finalContent = `Created **${generatedFile.filename}** directly from your approved script and started the download.\n\n*Note: SlideSpeak API isn't configured on this server yet, so you can also copy the approved script below and open SlideSpeak anytime.*`;
+        } else {
+          statusNote =
+            'Built your approved script into an editable .PPTX with visuals, charts, and speaker notes — ready to download or edit in Studio.';
+          finalContent = `Created your **DeepArena-style** editable presentation **${generatedFile.filename}** from your approved script and started the download.\n\nYou can re-download it, open it in **Presentation Studio** to edit, or copy the script below to open on DeepArena.`;
+        }
+      }
+
+      if (isVerifiedCloud && firebaseUser) {
+        await saveArtifactRecord(
+          {
+            id: makeSafeId('deck'),
+            type: 'pptx',
+            title: generatedFile.title,
+            summary: generatedFile.summary.slice(0, 400),
+            metadata: {
+              presentation: generatedFile.presentationSpec,
+              ...(generatedFile.presentationId
+                ? { presentationId: generatedFile.presentationId }
+                : {}),
+            },
+          },
+          firebaseUser.uid,
+        ).catch(() => {});
+      }
+
+      updateChatMessageById(
+        convId,
+        messageId,
+        (m) => ({
+          ...m,
+          model: generatedFile.modelUsed || m.model,
+          content: finalContent,
+          generatedFile,
+          pptWorkflow: {
+            ...(m.pptWorkflow || wf),
+            provider,
+            stage: 'completed',
+            scriptText: editedScript,
+            presentationSpec: generatedFile.presentationSpec || finalSpec,
+            externalUrl,
+            statusNote,
+            error: undefined,
+          },
+        }),
+        true,
+      );
+
+      if (generatedFile.title && !autoTitledIdsRef.current.has(convId)) {
+        autoTitledIdsRef.current.add(convId);
+        void applyConversationTitle(
+          convId,
+          cleanGeneratedTitle(generatedFile.title, generatedFile.title),
+        );
+      }
+    } catch (err) {
+      const errMsg =
+        err instanceof Error ? err.message : 'Unable to build presentation.';
+      updateChatMessageById(
+        convId,
+        messageId,
+        (m) => ({
+          ...m,
+          content: `Could not finish building the **${providerLabel}** presentation: ${errMsg}`,
+          pptWorkflow: {
+            ...(m.pptWorkflow || wf),
+            provider,
+            stage: 'error',
+            error: errMsg,
+          },
+        }),
+        false,
+      );
+    }
+  };
+
+  const handlePptRegenerateScript = (
+    messageId: string,
+    provider: PptWorkflowProvider,
+  ) => {
+    void handlePptChooseProvider(messageId, provider);
   };
 
   const handleSendMessage = async ({
@@ -808,8 +1195,90 @@ export default function App() {
         .catch(() => {});
     }
 
+    // Continue active chat PPT workflow if the user replies with provider choice or approval
+    const lastAssistant = [...currentHistory]
+      .reverse()
+      .find((m) => m.role === 'assistant' && m.pptWorkflow);
+    if (lastAssistant?.pptWorkflow && text.trim()) {
+      const lowerText = text.trim().toLowerCase();
+      if (lastAssistant.pptWorkflow.stage === 'choose-provider') {
+        const picked: PptWorkflowProvider | null = /\b(slide\s*speak|slidespeak)\b/i.test(lowerText)
+          ? 'slidespeak'
+          : /\b(deep\s*arena|deeparena)\b/i.test(lowerText)
+            ? 'deeparena'
+            : null;
+        if (picked) {
+          await persistUserPromise.catch(() => {});
+          await handlePptChooseProvider(lastAssistant.id, picked, convId, lastAssistant);
+          return;
+        }
+      } else if (
+        lastAssistant.pptWorkflow.stage === 'awaiting-approval' &&
+        text.trim().length <= 60 &&
+        /\b(approve|approved|looks good|yes|ok|okay|go ahead|proceed|create it|build it|export it)\b|موافق|اعتمد|ابدأ|نعم|تمام/i.test(
+          lowerText,
+        )
+      ) {
+        await persistUserPromise.catch(() => {});
+        await handlePptApproveScript(
+          lastAssistant.id,
+          lastAssistant.pptWorkflow.scriptText || '',
+          convId,
+          lastAssistant,
+        );
+        return;
+      }
+    }
+
     const directFormat =
       outputTarget !== 'auto' ? outputTarget : detectDirectFileIntent(text);
+    if (directFormat === 'pptx') {
+      const parsedOpts = parsePresentationOptions(text);
+      const choiceMsg: ChatMessage = {
+        id: makeSafeId('msg'),
+        conversationId: convId,
+        role: 'assistant',
+        content:
+          'Sure! Choose which option you want to use — **SlideSpeak** or **DeepArena**. Once you pick one, I will write a slide-by-slide script for your approval before building and exporting your downloadable **.PPTX**.',
+        model,
+        pptWorkflow: {
+          stage: 'choose-provider',
+          topic: parsedOpts.topic || text.trim().slice(0, 80) || 'Presentation',
+          slideCount: parsedOpts.slideCount,
+          theme: parsedOpts.theme,
+        },
+        createdAt: Date.now(),
+      };
+
+      if (!isVerifiedCloud) {
+        setGuestMessagesMap((prev) => ({
+          ...prev,
+          [convId!]: [...(prev[convId!] || []), choiceMsg],
+        }));
+        setGuestConversations((prev) =>
+          prev.map((c) =>
+            c.id === convId
+              ? {
+                  ...c,
+                  messageCount: nextHistory.length + 1,
+                  lastMessagePreview: choiceMsg.content.slice(0, 120),
+                  updatedAt: Date.now(),
+                }
+              : c,
+          ),
+        );
+      } else if (firebaseUser) {
+        setCloudMessages((prev) => [...prev, choiceMsg]);
+        await persistUserPromise.catch(() => {});
+        await saveMessageRecord(choiceMsg, firebaseUser.uid).catch(() => {});
+        await updateConversationRecord(convId, {
+          messageCount: nextHistory.length + 1,
+          lastMessagePreview: choiceMsg.content.slice(0, 120),
+        }).catch(() => {});
+      }
+      return;
+    }
+
     if (directFormat) {
       await runDirectFileGeneration(
         convId,
@@ -943,11 +1412,15 @@ export default function App() {
 
   const modeTitleMap: Record<WorkspaceMode, string> = {
     chat: labels.aiChat,
+    arena: 'Arena & Leaderboard',
+    models: 'Model Directory',
+    images: 'Image Studio',
+    data: 'Data Analysis',
+    api: 'API & Docs',
     research: labels.deepResearch,
     planning: labels.planningMode,
-    coding: labels.codingAgent,
+    humanizer: labels.textHumanizer,
     python: labels.pythonCompiler,
-    websites: labels.websiteBuilder,
     documents: labels.documentStudio,
     presentations: labels.presentationStudio,
     files: labels.fileAnalysis,
@@ -1213,7 +1686,11 @@ export default function App() {
                 onExportConversation={handleExportConversation}
                 onOpenGeneratedInStudio={(file) => {
                   if (file.format === 'pptx' && file.presentationSpec) {
-                    setStudioDeckHandoff({ spec: file.presentationSpec, key: Date.now() });
+                    setStudioDeckHandoff({
+                      spec: file.presentationSpec,
+                      key: Date.now(),
+                      id: file.presentationId,
+                    });
                     setMode('presentations');
                   } else if (file.documentSpec && (file.format === 'pdf' || file.format === 'docx')) {
                     setStudioDocHandoff({
@@ -1224,6 +1701,14 @@ export default function App() {
                     setMode('documents');
                   }
                 }}
+                onPptChooseProvider={(msgId, provider) => {
+                  void handlePptChooseProvider(msgId, provider);
+                }}
+                onPptApproveScript={(msgId, editedScript) => {
+                  void handlePptApproveScript(msgId, editedScript);
+                }}
+                onPptRegenerateScript={handlePptRegenerateScript}
+                onPptUpdateScriptDraft={handlePptUpdateScriptDraft}
                 isStreaming={isStreaming}
                 onStopStreaming={() => abortRef.current?.abort()}
                 language={preferences.language}
@@ -1251,23 +1736,7 @@ export default function App() {
                 artifacts={artifacts}
               />
             )}
-            {mode === 'coding' && (
-              <CodingAgentWorkspace
-                uid={firebaseUser?.uid || null}
-                emailVerified={Boolean(firebaseUser?.emailVerified)}
-                projects={projects}
-                onRequireAuth={() => setAuthModalOpen(true)}
-              />
-            )}
-            {mode === 'websites' && (
-              <WebsiteBuilderWorkspace
-                uid={firebaseUser?.uid || null}
-                emailVerified={Boolean(firebaseUser?.emailVerified)}
-                language={preferences.language}
-                publishedSites={publishedSites}
-                onRequireAuth={() => setAuthModalOpen(true)}
-              />
-            )}
+            {mode === 'humanizer' && <HumanizerWorkspace language={preferences.language} />}
             {mode === 'documents' && (
               <DocumentStudio
                 uid={firebaseUser?.uid || null}
@@ -1295,6 +1764,24 @@ export default function App() {
               />
             )}
             {mode === 'python' && <PythonCompilerWorkspace language={preferences.language} />}
+            {mode === 'arena' && <ArenaWorkspace />}
+            {mode === 'models' && (
+              <ModelDirectoryWorkspace
+                onUseModelInChat={(modelId) => {
+                  handleModelChange(modelId);
+                  setMode('chat');
+                }}
+                onSwitchMode={setMode}
+              />
+            )}
+            {mode === 'images' && <ImageStudioWorkspace />}
+            {mode === 'data' && <DataAnalysisWorkspace />}
+            {mode === 'api' && (
+              <ApiDashboardWorkspace
+                user={userProfile}
+                onRequireAuth={() => setAuthModalOpen(true)}
+              />
+            )}
           </Suspense>
         </main>
       </div>
