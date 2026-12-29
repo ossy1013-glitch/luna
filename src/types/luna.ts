@@ -11,6 +11,8 @@ export type WorkspaceMode =
   | 'python'
   | 'documents'
   | 'presentations'
+  | 'science'
+  | 'quran'
   | 'files'
   | 'promo';
 

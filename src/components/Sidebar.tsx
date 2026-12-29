@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
+  BookOpen,
   Check,
   Compass,
   Cpu,
   FileSearch,
   Film,
   Filter,
+  FlaskConical,
   Hexagon,
   Image as ImageIcon,
   KeyRound,
@@ -103,6 +105,8 @@ export function Sidebar({
     { id: 'images', label: 'Images', icon: ImageIcon },
     { id: 'documents', label: 'Library', icon: LayoutGrid },
     { id: 'presentations', label: 'Presentations', icon: Layers },
+    { id: 'science', label: 'Science Quizzes', icon: FlaskConical },
+    { id: 'quran', label: 'Quran & Hadith', icon: BookOpen },
     { id: 'humanizer', label: labels.textHumanizer, icon: Wand2 },
     { id: 'data', label: 'Data Analysis', icon: BarChart3 },
     { id: 'api', label: 'API & Docs', icon: KeyRound },

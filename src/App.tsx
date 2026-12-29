@@ -92,6 +92,12 @@ const DataAnalysisWorkspace = lazy(() =>
 const ApiDashboardWorkspace = lazy(() =>
   import('./components/ApiDashboardWorkspace').then((m) => ({ default: m.ApiDashboardWorkspace })),
 );
+const ScienceQuizWorkspace = lazy(() =>
+  import('./components/ScienceQuizWorkspace').then((m) => ({ default: m.ScienceQuizWorkspace })),
+);
+const QuranWorkspace = lazy(() =>
+  import('./components/QuranWorkspace').then((m) => ({ default: m.QuranWorkspace })),
+);
 
 const GUEST_CONVS_STORAGE_KEY = 'luna_guest_conversations_v1';
 const GUEST_MSGS_STORAGE_KEY = 'luna_guest_messages_v1';
@@ -1423,6 +1429,8 @@ export default function App() {
     python: labels.pythonCompiler,
     documents: labels.documentStudio,
     presentations: labels.presentationStudio,
+    science: 'Science Quizzes',
+    quran: 'Quran & Hadith',
     files: labels.fileAnalysis,
     promo: labels.promoStudio,
   };
@@ -1756,6 +1764,8 @@ export default function App() {
                 initialDeck={studioDeckHandoff}
               />
             )}
+            {mode === 'science' && <ScienceQuizWorkspace />}
+            {mode === 'quran' && <QuranWorkspace />}
             {mode === 'files' && <FileAnalysisWorkspace language={preferences.language} />}
             {mode === 'promo' && (
               <PromoStudio

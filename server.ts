@@ -7,6 +7,8 @@ import path from 'node:path';
 import { Type } from '@google/genai';
 import swaggerUi from 'swagger-ui-express';
 import apiV1Router from './server/apiV1.ts';
+import scienceQuizRouter from './server/scienceQuizRoutes.ts';
+import quranRouter from './server/quranRoutes.ts';
 import { openApiSpec } from './server/openapi.ts';
 import {
   detectPromptLanguage,
@@ -92,6 +94,8 @@ app.use(
   }),
 );
 app.use('/api/v1', apiV1Router);
+app.use('/api/science', scienceQuizRouter);
+app.use('/api/quran', quranRouter);
 
 // Health & model roster
 app.get('/api/health', async (req, res) => {

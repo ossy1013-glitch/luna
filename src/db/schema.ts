@@ -113,6 +113,54 @@ export const generatedAssets = pgTable('generated_assets', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export interface ScienceQuizQuestion {
+  id: string;
+  number: number;
+  type: 'mcq' | 'short' | 'true-false' | 'fill-blank';
+  strand: string;
+  unitTitle: string;
+  marks: number;
+  question: string;
+  options?: string[];
+  answer: string;
+  explanation: string;
+}
+
+export const scienceTopics = pgTable('science_topics', {
+  id: serial('id').primaryKey(),
+  slug: text('slug').notNull().unique(),
+  yearLevel: integer('year_level').notNull(), // 1..11 (Cambridge Stage 1..9, IGCSE Years 10..11)
+  stageLabel: text('stage_label').notNull(),
+  framework: text('framework').notNull(),
+  strand: text('strand').notNull(), // Biology | Chemistry | Physics | Earth & Space | Combined Science
+  unitCode: text('unit_code').notNull(),
+  unitTitle: text('unit_title').notNull(),
+  subtopics: jsonb('subtopics').$type<string[]>().notNull().default([]),
+  keyConcepts: jsonb('key_concepts').$type<string[]>().notNull().default([]),
+  learningObjectives: text('learning_objectives').notNull(),
+  isCustom: boolean('is_custom').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const scienceQuizzes = pgTable('science_quizzes', {
+  id: serial('id').primaryKey(),
+  publicId: text('public_id').notNull().unique(),
+  userId: integer('user_id').references(() => users.id, { onDelete: 'set null' }),
+  title: text('title').notNull(),
+  yearLevel: integer('year_level').notNull(),
+  framework: text('framework').notNull(),
+  schoolName: text('school_name'),
+  strands: jsonb('strands').$type<string[]>().notNull().default([]),
+  topicIds: jsonb('topic_ids').$type<number[]>().notNull().default([]),
+  difficulty: text('difficulty').notNull().default('medium'),
+  questionCount: integer('question_count').notNull(),
+  totalMarks: integer('total_marks').notNull().default(0),
+  includeAnswerKey: boolean('include_answer_key').notNull().default(true),
+  questions: jsonb('questions').$type<ScienceQuizQuestion[]>().notNull().default([]),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
 export const usersRelations = relations(users, ({ many }) => ({
   apiKeys: many(apiKeys),
   apiUsageLogs: many(apiUsageLogs),
