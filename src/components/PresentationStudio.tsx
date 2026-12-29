@@ -13,7 +13,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { deleteArtifactRecord, makeSafeId, saveArtifactRecord } from '../lib/firebase';
-import { markdownToPresentationSpec, triggerBlobDownload } from '../lib/exportHelper';
+import { triggerBlobDownload } from '../lib/exportHelper';
 import {
   formatDeckForSlideSpeak,
   SLIDESPEAK_APP_URL,
@@ -149,8 +149,6 @@ export function PresentationStudio({
   const mainImageInputRef = useRef<HTMLInputElement | null>(null);
   const slideImageInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Paste-back builder from SlideSpeak / DeepArena output
-  const [returnText, setReturnText] = useState('');
   const [deck, setDeck] = useState<PresentationSpec | null>(null);
   const [selectedSlideIdx, setSelectedSlideIdx] = useState(0);
   const [exporting, setExporting] = useState(false);
@@ -483,80 +481,6 @@ export function PresentationStudio({
       { id, title, summary, presentation: storageSafeDeck, isLocal: true },
       ...prev,
     ]);
-  };
-
-  const handleBuildFromProviderOutput = async () => {
-    if (!returnText.trim()) {
-      setError(`Paste the slides returned by ${providerLabel} first.`);
-      return;
-    }
-    setError('');
-    setStatusNote('');
-    try {
-      const trimmed = returnText.trim();
-      let parsed: PresentationSpec | null = null;
-      if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
-        try {
-          const jsonCandidate = JSON.parse(trimmed) as
-            | { slides?: Array<Partial<SlideSpec>>; title?: string }
-            | Array<Partial<SlideSpec>>;
-          const rawSlides = Array.isArray(jsonCandidate)
-            ? jsonCandidate
-            : Array.isArray(jsonCandidate.slides)
-              ? jsonCandidate.slides
-              : null;
-          if (rawSlides && rawSlides.length > 0) {
-            parsed = {
-              title:
-                (!Array.isArray(jsonCandidate) && jsonCandidate.title) ||
-                topic.trim() ||
-                `${providerLabel} Presentation`,
-              language,
-              theme,
-              audience: audience.trim() || undefined,
-              objective: objective.trim() || undefined,
-              slides: rawSlides.map((s, idx) => ({
-                id: s.id || makeSafeId('slide'),
-                layout: s.layout || (idx === 0 ? 'cover' : 'agenda'),
-                title: String(s.title || `Slide ${idx + 1}`),
-                subtitle: s.subtitle ? String(s.subtitle) : undefined,
-                bullets: Array.isArray(s.bullets)
-                  ? s.bullets.map((b) => String(b)).filter(Boolean)
-                  : [],
-                visualNote: s.visualNote
-                  ? String(s.visualNote)
-                  : `High-resolution relevant visual illustrating "${String(s.title || `Slide ${idx + 1}`)}".`,
-                speakerNotes: s.speakerNotes ? String(s.speakerNotes) : undefined,
-              })),
-            };
-          }
-        } catch {
-          // Fall back to Markdown parser below
-        }
-      }
-      if (!parsed) {
-        parsed = markdownToPresentationSpec(
-          topic.trim() || `${providerLabel} Presentation`,
-          trimmed,
-          language,
-        );
-      }
-      parsed.theme = theme;
-      parsed.audience = audience.trim() || undefined;
-      parsed.objective = objective.trim() || undefined;
-      const withImages = attachImagesToDeck(parsed);
-      setDeck(withImages);
-      setSelectedSlideIdx(0);
-      await persistSavedDeck(withImages);
-      await exportDeckBinary(withImages, 'pptx');
-      setStatusNote(
-        deckImages.length > 0
-          ? `Built ${withImages.slides.length} slides with your images embedded and downloaded your .PPTX.`
-          : `Built ${withImages.slides.length} slides with image prompts and downloaded your .PPTX. Upload slide images above to embed photos directly.`,
-      );
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not build .PPTX from the pasted slides.');
-    }
   };
 
   const handleEraseSavedDeck = async (item: { id: string; isLocal: boolean }) => {
@@ -957,13 +881,23 @@ export function PresentationStudio({
             )}
           </div>
 
-          {/* Step 1: Copy-Paste Prompt */}
+          {/* Prompt Builder (returns ready-to-export presentation directly) */}
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-semibold text-[#1A1D26] dark:text-[#EFF2F7]">
-                Step 1 · Copy this prompt and paste it into {providerLabel}
+                Prompt for {providerLabel} (Returns ready-to-export presentation)
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {deck && (
+                  <button
+                    type="button"
+                    onClick={() => setShowSlideSpeakModal(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#3B60E4] dark:border-[#7BA0FF] text-xs font-semibold text-[#3B60E4] dark:text-[#9FB8FF] hover:bg-[#3B60E4]/10"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>SlideSpeak API Transform</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={handleCopyPrompt}
@@ -989,41 +923,6 @@ export function PresentationStudio({
               rows={7}
               className="w-full px-3.5 py-2.5 rounded-xl border border-[#DDE3EE] dark:border-[#2C3342] bg-white dark:bg-[#13161C] text-xs font-mono text-[#1A1D26] dark:text-[#C5CCD8] focus:outline-none"
             />
-          </div>
-
-          {/* Step 2: Paste Returned Slides -> Build & Download .PPTX */}
-          <div className="space-y-2 pt-1">
-            <label className="block text-xs font-semibold text-[#1A1D26] dark:text-[#EFF2F7]">
-              Step 2 · Paste returned Markdown or JSON slides from {providerLabel} to build &amp; download your .PPTX
-            </label>
-            <textarea
-              value={returnText}
-              onChange={(e) => setReturnText(e.target.value)}
-              rows={5}
-              placeholder={'## Slide Title\n- Key point one\n- Key point two\n- Image: Visual description\n\nOr paste a slide outline from SlideSpeak or DeepArena.'}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-[#DDE3EE] dark:border-[#2C3342] bg-white dark:bg-[#13161C] text-xs font-mono text-[#1A1D26] dark:text-[#EFF2F7] focus:outline-none focus:border-[#3B60E4]"
-            />
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              {deck && (
-                <button
-                  type="button"
-                  onClick={() => setShowSlideSpeakModal(true)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[#3B60E4] dark:border-[#7BA0FF] text-xs font-semibold text-[#3B60E4] dark:text-[#9FB8FF] hover:bg-[#3B60E4]/10"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  <span>SlideSpeak API Transform</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleBuildFromProviderOutput}
-                disabled={exporting || !returnText.trim()}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#3B60E4] hover:bg-[#2F52CE] dark:bg-[#7BA0FF] dark:hover:bg-[#93B2FF] text-white dark:text-[#0D1016] text-xs font-semibold transition-colors disabled:opacity-45"
-              >
-                {exporting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                <span>Build &amp; Return .PPTX (with Images)</span>
-              </button>
-            </div>
           </div>
 
           {statusNote && (

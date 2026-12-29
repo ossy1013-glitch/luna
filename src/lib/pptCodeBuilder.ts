@@ -188,8 +188,7 @@ export function buildPresentationPrompt(opts: PptPromptBuilderOptions): string {
       'Mandatory Visuals: Include a relevant, high-resolution image or custom diagram on EVERY slide (including the cover slide).',
       imageSection,
       '',
-      'Return format (so I can paste it back to preview or export my .PPTX):',
-      'Use Markdown headings "## Slide Title", 3–5 concise bullet points per slide, and an "Image: <visual description>" line on every slide.',
+      'Output: Generate and deliver the complete, finished presentation ready to present and export as an editable .PPTX file.',
       outlineBlock,
     ]
       .filter((line) => line !== undefined)
@@ -210,8 +209,7 @@ export function buildPresentationPrompt(opts: PptPromptBuilderOptions): string {
     'Mandatory Visuals: Include a crisp, high-resolution, topic-relevant image or custom diagram on EVERY single slide (including the cover slide).',
     imageSection,
     '',
-    'Return format (so I can paste it back to preview or export my editable .PPTX):',
-    'Use Markdown headings "## Slide Title", 3–5 concise bullet points per slide, an "Image: <visual description>" line on every slide, and brief speaker notes.',
+    'Output: Build and deliver the finished, ready-to-export editable .PPTX presentation directly.',
     outlineBlock,
   ]
     .filter((line) => line !== undefined)

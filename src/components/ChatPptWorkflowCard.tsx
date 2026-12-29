@@ -2,14 +2,12 @@ import { useEffect, useState } from 'react';
 import {
   Check,
   Copy,
-  ExternalLink,
   Layers,
   Loader2,
+  PanelRightOpen,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
-import { SLIDESPEAK_APP_URL } from '../lib/slidespeak';
-import { DEEPARENA_APP_URL } from '../lib/pptCodeBuilder';
 import type { PptWorkflowProvider, PptWorkflowState } from '../types/luna';
 
 interface ChatPptWorkflowCardProps {
@@ -19,6 +17,7 @@ interface ChatPptWorkflowCardProps {
   onApproveScript: (messageId: string, editedScript: string) => void;
   onRegenerateScript: (messageId: string, provider: PptWorkflowProvider) => void;
   onUpdateScriptDraft?: (messageId: string, scriptText: string) => void;
+  onOpenWindow?: (messageId: string) => void;
 }
 
 export function ChatPptWorkflowCard({
@@ -28,6 +27,7 @@ export function ChatPptWorkflowCard({
   onApproveScript,
   onRegenerateScript,
   onUpdateScriptDraft,
+  onOpenWindow,
 }: ChatPptWorkflowCardProps) {
   const [draft, setDraft] = useState(workflow.scriptText || '');
   const [copied, setCopied] = useState(false);
@@ -45,8 +45,6 @@ export function ChatPptWorkflowCard({
   const otherProvider: PptWorkflowProvider =
     workflow.provider === 'slidespeak' ? 'deeparena' : 'slidespeak';
   const otherLabel = otherProvider === 'slidespeak' ? 'SlideSpeak' : 'DeepArena';
-  const providerUrl =
-    workflow.provider === 'slidespeak' ? SLIDESPEAK_APP_URL : DEEPARENA_APP_URL;
 
   const handleCopy = async () => {
     if (!draft.trim()) return;
@@ -83,7 +81,7 @@ export function ChatPptWorkflowCard({
               <Sparkles className="w-4 h-4 text-[#3B5CE6] dark:text-[#7BA0FF]" />
             </div>
             <p className="text-[11px] text-[#5A6375] dark:text-[#98A2B3]">
-              Draft a SlideSpeak slide script, approve it, then generate and export a downloadable .PPTX.
+              Opens a live SlideSpeak window right inside chat — review the script, approve, and export your .PPTX.
             </p>
           </button>
 
@@ -99,7 +97,7 @@ export function ChatPptWorkflowCard({
               <Layers className="w-4 h-4 text-[#3B5CE6] dark:text-[#7BA0FF]" />
             </div>
             <p className="text-[11px] text-[#5A6375] dark:text-[#98A2B3]">
-              Draft a DeepArena slide script, approve it, then build &amp; download the editable .PPTX with visuals and charts.
+              Opens a live DeepArena window right inside chat — review the script, approve, and export your .PPTX.
             </p>
           </button>
         </div>
@@ -109,9 +107,21 @@ export function ChatPptWorkflowCard({
 
   if (workflow.stage === 'generating-script') {
     return (
-      <div className="mt-3 rounded-2xl border border-[#DDE3EE] dark:border-[#2C3342] bg-[#F8FAFC] dark:bg-[#161922] px-4 py-3.5 flex items-center gap-2.5 text-xs text-[#4B5563] dark:text-[#CBD5E1]">
-        <Loader2 className="w-4 h-4 animate-spin text-[#3B5CE6] dark:text-[#7BA0FF] shrink-0" />
-        <span>Writing your slide-by-slide script for <strong>{providerLabel}</strong>...</span>
+      <div className="mt-3 rounded-2xl border border-[#DDE3EE] dark:border-[#2C3342] bg-[#F8FAFC] dark:bg-[#161922] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#4B5563] dark:text-[#CBD5E1]">
+        <div className="flex items-center gap-2.5">
+          <Loader2 className="w-4 h-4 animate-spin text-[#3B5CE6] dark:text-[#7BA0FF] shrink-0" />
+          <span>Writing your slide-by-slide script for <strong>{providerLabel}</strong>...</span>
+        </div>
+        {onOpenWindow && (
+          <button
+            type="button"
+            onClick={() => onOpenWindow(messageId)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#DDE3EE] dark:border-[#2C3342] bg-white dark:bg-[#11131A] text-[11px] font-medium hover:border-[#3B5CE6]"
+          >
+            <PanelRightOpen className="w-3.5 h-3.5" />
+            <span>Show Window</span>
+          </button>
+        )}
       </div>
     );
   }
@@ -125,7 +135,7 @@ export function ChatPptWorkflowCard({
               Review &amp; Approve Script · {providerLabel}
             </div>
             <p className="text-[11px] text-[#5A6375] dark:text-[#98A2B3]">
-              Edit any slide text below if needed, then approve to build and download your .PPTX.
+              Edit any slide below or inside the side window, then approve to build and export your .PPTX right here.
             </p>
           </div>
           <div className="flex items-center gap-1.5">
@@ -137,15 +147,16 @@ export function ChatPptWorkflowCard({
               {copied ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
               <span>{copied ? 'Copied' : 'Copy Script'}</span>
             </button>
-            <a
-              href={providerUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#DDE3EE] dark:border-[#2C3342] bg-white dark:bg-[#11131A] text-[11px] font-medium hover:border-[#3B5CE6] transition-colors"
-            >
-              <ExternalLink className="w-3 h-3" />
-              <span>Open {providerLabel}</span>
-            </a>
+            {onOpenWindow && (
+              <button
+                type="button"
+                onClick={() => onOpenWindow(messageId)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#3B5CE6]/40 bg-[#3B5CE6]/10 text-[#3B5CE6] dark:text-[#8FB0FF] text-[11px] font-medium hover:bg-[#3B5CE6]/15 transition-colors"
+              >
+                <PanelRightOpen className="w-3 h-3" />
+                <span>Open Window</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -156,7 +167,7 @@ export function ChatPptWorkflowCard({
             setDraft(e.target.value);
             onUpdateScriptDraft?.(messageId, e.target.value);
           }}
-          rows={10}
+          rows={8}
           className="w-full rounded-xl border border-[#DDE3EE] dark:border-[#2C3342] bg-white dark:bg-[#0D1016] p-3 text-xs leading-relaxed text-[#1A1D26] dark:text-[#E2E8F0] focus:outline-none focus:border-[#3B5CE6]"
         />
 
@@ -195,11 +206,23 @@ export function ChatPptWorkflowCard({
 
   if (workflow.stage === 'building') {
     return (
-      <div className="mt-3 rounded-2xl border border-[#DDE3EE] dark:border-[#2C3342] bg-[#F8FAFC] dark:bg-[#161922] px-4 py-3.5 flex items-center gap-2.5 text-xs text-[#4B5563] dark:text-[#CBD5E1]">
-        <Loader2 className="w-4 h-4 animate-spin text-[#3B5CE6] dark:text-[#7BA0FF] shrink-0" />
-        <span>
-          {workflow.statusNote || `Working on your ${providerLabel} presentation and exporting .PPTX...`}
-        </span>
+      <div className="mt-3 rounded-2xl border border-[#DDE3EE] dark:border-[#2C3342] bg-[#F8FAFC] dark:bg-[#161922] px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#4B5563] dark:text-[#CBD5E1]">
+        <div className="flex items-center gap-2.5">
+          <Loader2 className="w-4 h-4 animate-spin text-[#3B5CE6] dark:text-[#7BA0FF] shrink-0" />
+          <span>
+            {workflow.statusNote || `${providerLabel} is building your presentation inside the side window...`}
+          </span>
+        </div>
+        {onOpenWindow && (
+          <button
+            type="button"
+            onClick={() => onOpenWindow(messageId)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#3B5CE6]/40 bg-[#3B5CE6]/10 text-[#3B5CE6] dark:text-[#8FB0FF] text-[11px] font-medium"
+          >
+            <PanelRightOpen className="w-3.5 h-3.5" />
+            <span>Watch Live</span>
+          </button>
+        )}
       </div>
     );
   }
@@ -227,7 +250,7 @@ export function ChatPptWorkflowCard({
   return (
     <div className="mt-3 rounded-xl border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
       <span className="text-[#1A1D26] dark:text-[#EFF2F7] min-w-0">
-        {workflow.statusNote || `Approved script ready and exported via ${providerLabel}.`}
+        {workflow.statusNote || `Finished inside ${providerLabel} workspace and ready to download.`}
       </span>
       <div className="flex items-center gap-1.5 shrink-0">
         {draft.trim() && (
@@ -240,15 +263,16 @@ export function ChatPptWorkflowCard({
             <span>{copied ? 'Copied' : 'Copy Script'}</span>
           </button>
         )}
-        <a
-          href={workflow.externalUrl || providerUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#DDE3EE] dark:border-[#2C3342] bg-white dark:bg-[#11131A] text-[11px] font-medium hover:border-[#3B5CE6]"
-        >
-          <ExternalLink className="w-3 h-3" />
-          <span>Open {providerLabel}</span>
-        </a>
+        {onOpenWindow && (
+          <button
+            type="button"
+            onClick={() => onOpenWindow(messageId)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#3B5CE6]/40 bg-[#3B5CE6]/10 text-[#3B5CE6] dark:text-[#8FB0FF] text-[11px] font-medium hover:bg-[#3B5CE6]/15"
+          >
+            <PanelRightOpen className="w-3 h-3" />
+            <span>View Slides Window</span>
+          </button>
+        )}
       </div>
     </div>
   );

@@ -35,6 +35,7 @@ import {
 import { LunaLogo } from './LunaLogo';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { ChatPptWorkflowCard } from './ChatPptWorkflowCard';
+import { ChatPptCanvasPanel } from './ChatPptCanvasPanel';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { t } from '../i18n/translations';
 import { getLunaModelInfo, LUNA_MODELS } from '../lib/models';
@@ -124,6 +125,8 @@ export function ChatWorkspace({
   const [moreUploadsOpen, setMoreUploadsOpen] = useState(false);
   const [openExportMenuMsgId, setOpenExportMenuMsgId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [activePptPanelMsgId, setActivePptPanelMsgId] = useState<string | null>(null);
+  const seenPptStageRef = useRef<Map<string, string>>(new Map());
   const [feedbackMap, setFeedbackMap] = useState<Record<string, FeedbackValue>>(() => {
     try {
       const saved = localStorage.getItem('luna_msg_feedback');
@@ -164,6 +167,48 @@ export function ChatWorkspace({
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, isStreaming]);
+
+  useEffect(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (!m.pptWorkflow) continue;
+      const stage = m.pptWorkflow.stage;
+      const prev = seenPptStageRef.current.get(m.id);
+      if (prev !== stage) {
+        seenPptStageRef.current.set(m.id, stage);
+        if (
+          stage === 'generating-script' ||
+          stage === 'awaiting-approval' ||
+          stage === 'building' ||
+          stage === 'completed'
+        ) {
+          setActivePptPanelMsgId(m.id);
+        }
+      }
+      break;
+    }
+  }, [messages]);
+
+  useEffect(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (!m.pptWorkflow) continue;
+      const stage = m.pptWorkflow.stage;
+      const prev = seenPptStageRef.current.get(m.id);
+      if (prev !== stage) {
+        seenPptStageRef.current.set(m.id, stage);
+        if (
+          stage === 'generating-script' ||
+          stage === 'awaiting-approval' ||
+          stage === 'building' ||
+          stage === 'completed'
+        ) {
+          setActivePptPanelMsgId(m.id);
+        }
+      }
+      break;
+    }
+  }, [messages]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -762,9 +807,14 @@ export function ChatWorkspace({
     );
   }
 
-  /* CHAT SCREEN: Clean Centered Stream + Fixed Bottom Pill Composer */
+  const activePptMsg = activePptPanelMsgId
+    ? messages.find((m) => m.id === activePptPanelMsgId && m.pptWorkflow)
+    : undefined;
+
+  /* CHAT SCREEN: Clean Centered Stream + Optional Live Side Presentation Window */
   return (
-    <div className="flex flex-col h-full bg-[#FFFFFF] dark:bg-[#07080D] overflow-x-hidden">
+    <div className="flex h-full min-h-0 bg-[#FFFFFF] dark:bg-[#07080D] overflow-hidden">
+      <div className="flex-1 min-w-0 flex flex-col h-full overflow-x-hidden">
       <div className="flex-1 overflow-y-auto overflow-x-hidden px-4 sm:px-6 pt-5 pb-4">
         <div className="max-w-3xl mx-auto space-y-6 pb-2">
           {messages.map((msg, msgIndex) => {
@@ -923,6 +973,7 @@ export function ChatWorkspace({
                             onApproveScript={onPptApproveScript}
                             onRegenerateScript={onPptRegenerateScript}
                             onUpdateScriptDraft={onPptUpdateScriptDraft}
+                            onOpenWindow={(id) => setActivePptPanelMsgId(id)}
                           />
                         )}
 
@@ -1306,6 +1357,24 @@ export function ChatWorkspace({
       <div className="shrink-0 px-3 sm:px-6 pb-4 pt-2 bg-[#FFFFFF] dark:bg-[#07080D]">
         <div className="max-w-3xl mx-auto w-full">{renderComposer(false)}</div>
       </div>
+      </div>
+
+      {activePptMsg?.pptWorkflow &&
+        onPptChooseProvider &&
+        onPptApproveScript &&
+        onPptRegenerateScript && (
+          <ChatPptCanvasPanel
+            messageId={activePptMsg.id}
+            workflow={activePptMsg.pptWorkflow}
+            generatedFile={activePptMsg.generatedFile}
+            onClose={() => setActivePptPanelMsgId(null)}
+            onChooseProvider={onPptChooseProvider}
+            onApproveScript={onPptApproveScript}
+            onRegenerateScript={onPptRegenerateScript}
+            onUpdateScriptDraft={onPptUpdateScriptDraft}
+            onOpenInStudio={onOpenGeneratedInStudio}
+          />
+        )}
     </div>
   );
 }

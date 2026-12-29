@@ -1,17 +1,26 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
   Edit3,
+  ExternalLink,
   Eye,
   FileSpreadsheet,
   FileText,
   Loader2,
+  Sparkles,
   Upload,
 } from 'lucide-react';
 import { makeSafeId, saveArtifactRecord } from '../lib/firebase';
-import { getLunaModelInfo } from '../lib/models';
 import { detectHideLunaBranding } from '../lib/exportHelper';
+import {
+  DEEPARENA_APP_URL,
+  buildDeepArenaDocumentPrompt,
+} from '../lib/docCodeBuilder';
 import type {
   DocumentSpec,
   DocumentTemplateId,
@@ -64,14 +73,16 @@ export function DocumentStudio({
   const [brandingTouchedManually, setBrandingTouchedManually] = useState(false);
 
   const [docSpec, setDocSpec] = useState<DocumentSpec | null>(null);
-  const [docModelUsed, setDocModelUsed] = useState<string>('');
   const [sheetSpec, setSheetSpec] = useState<SpreadsheetSpec | null>(null);
   const [planning, setPlanning] = useState(false);
+  const [buildStep, setBuildStep] = useState(0);
   const [importing, setImporting] = useState(false);
   const [exportingFormat, setExportingFormat] = useState<'pdf' | 'docx' | 'xlsx' | null>(null);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [showDeepArenaPrompt, setShowDeepArenaPrompt] = useState(true);
+  const [promptCopied, setPromptCopied] = useState(false);
   const topImportRef = useRef<HTMLInputElement | null>(null);
 
   const recommendedTemplate = prompt.trim()
@@ -113,6 +124,18 @@ export function DocumentStudio({
       }
     }
   }, [prompt, templateTouched, selectedTemplate]);
+
+  useEffect(() => {
+    if (!planning) {
+      setBuildStep(0);
+      return;
+    }
+    setBuildStep(0);
+    const id = window.setInterval(() => {
+      setBuildStep((cur) => (cur < 3 ? cur + 1 : cur));
+    }, 1800);
+    return () => window.clearInterval(id);
+  }, [planning]);
 
   const docHistory = artifacts.filter(
     (a) => a.type === 'pdf' || a.type === 'docx' || a.type === 'xlsx',
@@ -282,11 +305,11 @@ export function DocumentStudio({
         setSelectedTemplate(validated.document.template || chosenTemplate);
         setHideLunaBranding(Boolean(validated.document.hideLunaBranding));
         setDocSpec(validated.document);
-        setDocModelUsed(typeof data.modelUsed === 'string' ? data.modelUsed : '');
         setSheetSpec(null);
         setWarnings(validated.warnings);
         setWorkspaceTab('preview');
         setPreviewMode('canvas');
+        setShowDeepArenaPrompt(false);
 
         if (autoDownload) {
           await handleExportDoc(format, validated.document);
@@ -323,6 +346,31 @@ export function DocumentStudio({
   };
 
   const activeTemplateCfg = getTemplateConfig(docSpec?.template || selectedTemplate);
+  const deepArenaPrompt = buildDeepArenaDocumentPrompt({
+    prompt,
+    format,
+    templateName: activeTemplateCfg.name,
+    templateId: activeTemplateCfg.id,
+    pageTarget,
+    language,
+    useWebSearch,
+    hideLunaBranding: hideLunaBranding || detectHideLunaBranding(prompt),
+    document: format === 'xlsx' ? null : docSpec,
+  });
+
+  const handleCopyDeepArenaPrompt = async () => {
+    if (!deepArenaPrompt.trim()) return;
+    await navigator.clipboard.writeText(deepArenaPrompt);
+    setPromptCopied(true);
+    window.setTimeout(() => setPromptCopied(false), 1800);
+  };
+
+  const buildSteps = [
+    useWebSearch ? 'Researching topic & gathering facts' : 'Structuring document outline',
+    format === 'xlsx' ? 'Designing sheets, columns & formulas' : 'Drafting sections, bullets & tables',
+    format === 'xlsx' ? 'Validating numerical rows' : `Applying ${activeTemplateCfg.shortName} layout & typography`,
+    `Preparing ready-to-export .${format.toUpperCase()}`,
+  ];
 
   return (
     <div className="h-full overflow-y-auto px-4 sm:px-6 py-6 bg-[#F8FAFC] dark:bg-[#0E1016]">
@@ -331,14 +379,23 @@ export function DocumentStudio({
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h1 className="font-display text-xl sm:text-2xl font-semibold tracking-tight text-[#0F172A] dark:text-[#F1F5F9]">
-              Document Studio
+              Document Studio · DeepArena
             </h1>
             <p className="mt-1 text-sm text-[#64748B] dark:text-[#94A3B8]">
-              Generate editable Word (.docx) documents, print-ready PDFs with Arabic RTL & templates, and Excel workbooks.
+              Build ready-to-export DeepArena prompts and generate editable Word (.docx), print-ready PDF, and Excel (.xlsx) files.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <a
+              href={DEEPARENA_APP_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-medium transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              <span>Open DeepArena</span>
+            </a>
             <input
               ref={topImportRef}
               type="file"
@@ -360,6 +417,21 @@ export function DocumentStudio({
               <span>Import .DOCX</span>
             </button>
           </div>
+        </div>
+
+        {/* DeepArena Mode Banner */}
+        <div className="rounded-xl border border-[#2563EB]/25 bg-[#2563EB]/5 px-4 py-3 text-xs text-[#334155] dark:text-[#CBD5E1] flex flex-wrap items-center justify-between gap-3">
+          <span>
+            Engine set to <strong>DeepArena</strong>. Because DeepArena does not offer a public developer API, you can copy the prepared DeepArena prompt below to run directly on deeparena.ai, or generate and export your editable file right inside this workspace.
+          </span>
+          <button
+            type="button"
+            onClick={() => void handleCopyDeepArenaPrompt()}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#2563EB]/30 bg-white dark:bg-[#141720] text-[#2563EB] dark:text-[#93C5FD] font-medium hover:border-[#2563EB] transition-colors shrink-0"
+          >
+            {promptCopied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
+            <span>{promptCopied ? 'Prompt Copied' : 'Copy DeepArena Prompt'}</span>
+          </button>
         </div>
 
         {/* Prompt Composer Card */}
@@ -516,6 +588,55 @@ export function DocumentStudio({
             </div>
           </div>
 
+          {/* Prepared DeepArena Prompt (No paste-back instructions) */}
+          <div className="rounded-xl border border-[#E2E8F0] dark:border-[#242938] bg-[#F8FAFC] dark:bg-[#0E1016] overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 border-b border-[#E2E8F0] dark:border-[#242938]">
+              <button
+                type="button"
+                onClick={() => setShowDeepArenaPrompt((v) => !v)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9] hover:text-[#2563EB] transition-colors"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[#2563EB]" />
+                <span>DeepArena Prompt (Returns ready-to-export .{format.toUpperCase()})</span>
+                {showDeepArenaPrompt ? (
+                  <ChevronUp className="w-3.5 h-3.5 text-[#64748B]" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5 text-[#64748B]" />
+                )}
+              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyDeepArenaPrompt()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-[11px] font-medium transition-colors"
+                >
+                  {promptCopied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                  <span>{promptCopied ? 'Copied' : 'Copy Prompt'}</span>
+                </button>
+                <a
+                  href={DEEPARENA_APP_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#E2E8F0] dark:border-[#2A3042] bg-white dark:bg-[#141720] text-[11px] font-medium text-[#0F172A] dark:text-[#F1F5F9] hover:border-[#2563EB] transition-colors"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  <span>Open DeepArena</span>
+                </a>
+              </div>
+            </div>
+            {showDeepArenaPrompt && (
+              <div className="p-3">
+                <textarea
+                  readOnly
+                  dir="auto"
+                  value={deepArenaPrompt}
+                  rows={6}
+                  className="w-full p-2.5 rounded-lg border border-[#E2E8F0] dark:border-[#2A3042] bg-white dark:bg-[#141720] text-xs font-mono text-[#334155] dark:text-[#CBD5E1] focus:outline-none"
+                />
+              </div>
+            )}
+          </div>
+
           {error && (
             <div className="flex items-start gap-2 text-xs text-red-600 dark:text-red-400 bg-red-500/10 border border-red-500/20 rounded-xl p-3">
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -539,20 +660,61 @@ export function DocumentStudio({
           )}
         </div>
 
-        {/* Skeleton Loading State */}
+        {/* DeepArena Document Workspace Building Progress */}
         {planning && (
-          <div className="rounded-2xl border border-[#E2E8F0] dark:border-[#242938] bg-white dark:bg-[#141720] p-6 space-y-4">
-            <div className="h-1.5 w-full rounded-full bg-[#2563EB]/25 luna-skeleton" />
-            <div className="flex items-center justify-between pb-4 border-b border-[#E2E8F0] dark:border-[#242938]">
-              <div className="space-y-2">
-                <div className="w-64 h-6 rounded-lg bg-[#E2E8F0] dark:bg-[#1E2433] luna-skeleton" />
-                <div className="w-40 h-3.5 rounded-md bg-[#E2E8F0]/70 dark:bg-[#1E2433]/70 luna-skeleton" />
+          <div className="rounded-2xl border border-[#2563EB]/30 bg-white dark:bg-[#141720] p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#E2E8F0] dark:border-[#242938]">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-[#2563EB]/15 text-[#2563EB] flex items-center justify-center">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                </div>
+                <div>
+                  <div className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
+                    Building your .{format.toUpperCase()} document
+                  </div>
+                  <div className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                    DeepArena workspace · {format === 'xlsx' ? 'Multi-sheet workbook' : `${activeTemplateCfg.name} template`}
+                  </div>
+                </div>
               </div>
-              <div className="w-32 h-9 rounded-xl bg-[#2563EB]/20 luna-skeleton" />
+              <span className="text-xs font-medium text-[#2563EB] tabular-nums">
+                Step {Math.min(buildStep + 1, buildSteps.length)} / {buildSteps.length}
+              </span>
             </div>
-            <div className="space-y-3">
-              <div className="h-24 rounded-xl bg-[#EFF6FF] dark:bg-[#1C202B] luna-skeleton" />
-              <div className="h-36 rounded-xl bg-[#F8FAFC] dark:bg-[#1C202B]/70 luna-skeleton" />
+
+            <div className="h-1.5 w-full rounded-full bg-[#E2E8F0] dark:bg-[#1E2433] overflow-hidden">
+              <div
+                className="h-full bg-[#2563EB] rounded-full transition-all duration-500"
+                style={{ width: `${((buildStep + 1) / buildSteps.length) * 100}%` }}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              {buildSteps.map((label, idx) => {
+                const done = idx < buildStep;
+                const active = idx === buildStep;
+                return (
+                  <div
+                    key={label}
+                    className={`rounded-xl border p-3 text-xs flex items-center gap-2.5 transition-colors ${
+                      done
+                        ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300'
+                        : active
+                          ? 'border-[#2563EB]/40 bg-[#2563EB]/5 text-[#0F172A] dark:text-[#F1F5F9] font-medium'
+                          : 'border-[#E2E8F0] dark:border-[#242938] text-[#94A3B8]'
+                    }`}
+                  >
+                    {done ? (
+                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-500" />
+                    ) : active ? (
+                      <Loader2 className="w-4 h-4 shrink-0 animate-spin text-[#2563EB]" />
+                    ) : (
+                      <div className="w-4 h-4 rounded-full border border-current/40 shrink-0" />
+                    )}
+                    <span className="leading-snug">{label}</span>
+                  </div>
+                );
+              })}
             </div>
           </div>
         )}
@@ -638,9 +800,9 @@ export function DocumentStudio({
                   </button>
                 </div>
 
-                {docModelUsed && !docSpec.hideLunaBranding && (
+                {!docSpec.hideLunaBranding && (
                   <span className="text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-                    Drafted with {getLunaModelInfo(docModelUsed).engineName} · {docSpec.sections.length} section{docSpec.sections.length === 1 ? '' : 's'}
+                    DeepArena prompt ready · {docSpec.sections.length} section{docSpec.sections.length === 1 ? '' : 's'} built in studio
                   </span>
                 )}
               </div>
