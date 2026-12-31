@@ -16,6 +16,8 @@ import {
   SLIDESPEAK_ALLOWED_TEMPLATES,
   SLIDESPEAK_ALLOWED_TONES,
 } from './src/lib/slidespeak.ts';
+import { handleQuranEdgeRequest } from './server/edgeQuranHandler.ts';
+import { handleScienceEdgeRequest } from './server/edgeScienceHandler.ts';
 
 import { normalizeApiKey, parseApiKeyList } from './server/apiUtils.ts';
 import {
@@ -3323,6 +3325,143 @@ export default {
 
     // 2. API Routes
     if (pathname.startsWith('/api/')) {
+      // /api/quran/* (Al-Quran, 10 Tafsir editions, and 4 Hadith collections)
+      if (pathname.startsWith('/api/quran/')) {
+        const quranRes = await handleQuranEdgeRequest(req, pathname, url, env);
+        if (quranRes) return quranRes;
+      }
+
+      // /api/science/* (Cambridge Science curriculum DB, AI quizzes, file import, pdf-lib export)
+      if (pathname.startsWith('/api/science/')) {
+        const proxied = await proxyToNodeBackend(req, env, url);
+        if (proxied) return proxied;
+        const scienceRes = await handleScienceEdgeRequest(req, pathname, url, {
+          generateJsonText: async ({ prompt, systemInstruction, responseSchema, thinkingLevel }) => {
+            const { text } = await generateUnifiedTextWorker(env, {
+              primaryModel: getDefaultInternalModel(env),
+              contents: prompt,
+              systemInstruction,
+              thinkingLevel: thinkingLevel || 'LOW',
+              jsonMode: true,
+              responseSchema,
+            });
+            return text;
+          },
+          generateMultimodalJsonText: async ({
+            mimeType,
+            base64Data,
+            instruction,
+            systemInstruction,
+            responseSchema,
+          }) => {
+            const modelId = getDefaultInternalModel(env);
+            const response = await runWithWorkerGeminiKeyRotation(env, (apiKey) =>
+              callGeminiGenerateContent(
+                env,
+                modelId,
+                buildRestPayload({
+                  contents: [
+                    {
+                      role: 'user',
+                      parts: [
+                        { inlineData: { mimeType, data: base64Data } },
+                        { text: instruction },
+                      ],
+                    },
+                  ],
+                  systemInstruction,
+                  generationConfig: {
+                    responseMimeType: 'application/json',
+                    responseSchema,
+                  },
+                }),
+                apiKey,
+              ),
+            );
+            return extractTextFromPayload(response);
+          },
+          parseJson: parseGeminiJson,
+          formatError: formatGeminiError,
+        });
+        if (scienceRes) return scienceRes;
+      }
+
+      // POST /api/humanizer
+      if (pathname === '/api/humanizer' && req.method === 'POST') {
+        try {
+          const {
+            text,
+            tone = 'natural',
+            intensity = 'balanced',
+            preserveMeaning = true,
+          } = await readJsonBody<{
+            text?: string;
+            tone?: string;
+            intensity?: string;
+            preserveMeaning?: boolean;
+          }>(req);
+
+          const input = (text || '').trim();
+          if (!input) {
+            return jsonResponse({ error: 'Please paste text to humanize.' }, 400);
+          }
+
+          const intensityGuide =
+            intensity === 'subtle'
+              ? 'Make light, targeted polish edits while staying close to the original wording and structure.'
+              : intensity === 'strong'
+                ? 'Thoroughly rephrase sentences, vary structure and openings, and make it sound vividly authentic and written from scratch by a human.'
+                : 'Rework stiff phrases, repetitive sentence lengths, and robotic transitions so the text reads smoothly and naturally.';
+
+          const toneGuide: Record<string, string> = {
+            natural: 'natural, clear, conversational-yet-polished human prose',
+            casual: 'relaxed, friendly, everyday conversational language',
+            professional: 'warm, confident, clear workplace communication without corporate jargon',
+            academic: 'thoughtful, rigorous, well-paced scholarly writing without robotic filler',
+            storytelling: 'vivid, engaging, expressive narrative flow with strong rhythm',
+            concise: 'crisp, punchy, direct sentences with zero fluff',
+          };
+
+          const { text: aiText, modelUsed } = await generateUnifiedTextWorker(env, {
+            primaryModel: getDefaultInternalModel(env),
+            systemInstruction: `You are a master human editor. Your job is to transform stiff or AI-generated text into authentic, human-sounding writing.
+Rules:
+1. Automatically write in the EXACT same language as the input text (keep Arabic in natural modern Arabic, English in natural English, etc.).
+2. ${toneGuide[tone] || toneGuide.natural}.
+3. ${intensityGuide}
+4. Eliminate classic AI clichés and robotic connectors (e.g., "delve into", "tapestry", "it is worth noting", "furthermore", "moreover", "in conclusion", "leverage", "crucial role", "testament to", "in today's fast-paced world").
+5. Vary sentence length naturally—mix shorter, direct sentences with longer flowing ones.
+6. ${preserveMeaning ? 'Strictly preserve every fact, statistic, name, link, and core argument.' : 'Keep the core message intact while allowing freer phrasing.'}
+7. Return ONLY valid JSON matching the schema.`,
+            contents: input.slice(0, 14000),
+            thinkingLevel: 'LOW',
+            jsonMode: true,
+            responseSchema: {
+              type: 'OBJECT',
+              required: ['humanizedText', 'changesSummary'],
+              properties: {
+                humanizedText: { type: 'STRING' },
+                changesSummary: { type: 'ARRAY', items: { type: 'STRING' } },
+              },
+            },
+          });
+
+          const parsed = parseGeminiJson<{ humanizedText?: string; changesSummary?: string[] }>(aiText, {
+            humanizedText: aiText.trim(),
+            changesSummary: ['Smoothed phrasing and sentence rhythm.'],
+          });
+
+          return jsonResponse({
+            humanizedText: (parsed.humanizedText || aiText).trim(),
+            changesSummary: Array.isArray(parsed.changesSummary) ? parsed.changesSummary.slice(0, 6) : [],
+            modelUsed,
+          });
+        } catch (err) {
+          const formatted = formatGeminiError(err);
+          return jsonResponse({ error: formatted.message }, formatted.status);
+        }
+      }
+
       // GET /api/health
       if (pathname === '/api/health' && req.method === 'GET') {
         const groqKeys = getWorkerGroqKeys(env);
