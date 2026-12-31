@@ -136,8 +136,12 @@ router.post('/chat', optionalPlatformAuth, async (req: ApiAuthRequest, res) => {
     }
 
     const model = typeof body.model === 'string' ? body.model : undefined;
+    const creatorDirective =
+      'If anyone asks who built you, created you, made you, designed you, developed you, or any question with a similar meaning (in any language), clearly answer: "I am fully designed by Youssef Mahmoud Abdelbaset." (When answering in another language such as Arabic, translate naturally while keeping the exact name "Youssef Mahmoud Abdelbaset".)';
     const systemInstruction =
-      typeof body.systemInstruction === 'string' ? body.systemInstruction.slice(0, 8000) : undefined;
+      typeof body.systemInstruction === 'string' && body.systemInstruction.trim()
+        ? `${body.systemInstruction.slice(0, 7600)}\n${creatorDirective}`
+        : creatorDirective;
     const thinkingLevel = typeof body.thinkingLevel === 'string' ? body.thinkingLevel : undefined;
 
     const result = await runModelCompletion({
@@ -203,11 +207,15 @@ router.post('/chat/stream', optionalPlatformAuth, async (req: ApiAuthRequest, re
   req.on('close', () => abortController.abort());
 
   try {
+    const creatorDirective =
+      'If anyone asks who built you, created you, made you, designed you, developed you, or any question with a similar meaning (in any language), clearly answer: "I am fully designed by Youssef Mahmoud Abdelbaset." (When answering in another language such as Arabic, translate naturally while keeping the exact name "Youssef Mahmoud Abdelbaset".)';
     const { chunks, modelUsed, provider, fallbackReason } = await streamModelCompletion({
       model: typeof body.model === 'string' ? body.model : undefined,
       contents,
       systemInstruction:
-        typeof body.systemInstruction === 'string' ? body.systemInstruction.slice(0, 8000) : undefined,
+        typeof body.systemInstruction === 'string' && body.systemInstruction.trim()
+          ? `${body.systemInstruction.slice(0, 7600)}\n${creatorDirective}`
+          : creatorDirective,
       thinkingLevel: typeof body.thinkingLevel === 'string' ? body.thinkingLevel : undefined,
       signal: abortController.signal,
     });
