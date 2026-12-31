@@ -100,17 +100,17 @@ export function Sidebar({
     label: string;
     icon: typeof LayoutGrid;
   }> = [
-    { id: 'arena', label: 'Arena', icon: Scale },
-    { id: 'models', label: 'Models', icon: Cpu },
-    { id: 'images', label: 'Images', icon: ImageIcon },
-    { id: 'documents', label: 'Library', icon: LayoutGrid },
-    { id: 'presentations', label: 'Presentations', icon: Layers },
-    { id: 'science', label: 'Science Quizzes', icon: FlaskConical },
-    { id: 'quran', label: 'Quran & Hadith', icon: BookOpen },
+    { id: 'arena', label: labels.arena, icon: Scale },
+    { id: 'models', label: labels.models, icon: Cpu },
+    { id: 'images', label: labels.images, icon: ImageIcon },
+    { id: 'documents', label: labels.library, icon: LayoutGrid },
+    { id: 'presentations', label: labels.presentations, icon: Layers },
+    { id: 'science', label: labels.scienceQuizzes, icon: FlaskConical },
+    { id: 'quran', label: labels.quranHadith, icon: BookOpen },
     { id: 'humanizer', label: labels.textHumanizer, icon: Wand2 },
-    { id: 'data', label: 'Data Analysis', icon: BarChart3 },
-    { id: 'api', label: 'API & Docs', icon: KeyRound },
-    { id: 'promo', label: 'Ad Studio', icon: Film },
+    { id: 'data', label: labels.dataAnalysis, icon: BarChart3 },
+    { id: 'api', label: labels.apiDocs, icon: KeyRound },
+    { id: 'promo', label: labels.adStudio, icon: Film },
   ];
 
   const moreItems: Array<{
@@ -172,7 +172,7 @@ export function Sidebar({
             <button
               type="button"
               onClick={() => commitRename(conv.id)}
-              aria-label="Save title"
+              aria-label={labels.save}
               className="p-1 text-emerald-500 shrink-0"
             >
               <Check className="w-3.5 h-3.5" />
@@ -210,8 +210,8 @@ export function Sidebar({
               </button>
               <button
                 type="button"
-                aria-label="Rename chat"
-                title="Rename"
+                aria-label={labels.rename}
+                title={labels.rename}
                 onClick={(e) => {
                   e.stopPropagation();
                   setEditingId(conv.id);
@@ -223,8 +223,8 @@ export function Sidebar({
               </button>
               <button
                 type="button"
-                aria-label="Delete chat"
-                title="Delete"
+                aria-label={labels.delete}
+                title={labels.delete}
                 onClick={(e) => {
                   e.stopPropagation();
                   onDeleteConversation(conv.id);
@@ -241,7 +241,7 @@ export function Sidebar({
   };
 
   const isNewChatActive = mode === 'chat' && !activeConversationId;
-  const displayName = user?.displayName || 'Guest';
+  const displayName = user?.displayName || labels.guest;
   const avatarLetter = displayName.slice(0, 1).toUpperCase() || 'L';
 
   const sidebarContent = (
@@ -283,8 +283,8 @@ export function Sidebar({
             <button
               type="button"
               onClick={onToggleCollapse}
-              aria-label="Collapse sidebar"
-              title="Collapse sidebar"
+              aria-label={labels.collapseSidebar}
+              title={labels.collapseSidebar}
               className="hidden lg:inline-flex p-2 rounded-full text-[#5A6375] dark:text-[#9AA0A6] hover:bg-black/5 dark:hover:bg-white/[0.07] hover:text-[#1A1D26] dark:hover:text-white transition-colors duration-150"
             >
               <PanelLeft className="w-4 h-4" />
@@ -292,7 +292,7 @@ export function Sidebar({
             <button
               type="button"
               onClick={onCloseMobile}
-              aria-label="Close sidebar"
+              aria-label={labels.closeSidebar}
               className="lg:hidden p-2 rounded-full text-[#5A6375] dark:text-[#9AA0A6] hover:bg-black/5 dark:hover:bg-white/[0.07]"
             >
               <X className="w-4 h-4" />
@@ -307,8 +307,8 @@ export function Sidebar({
           <button
             type="button"
             onClick={onToggleCollapse}
-            aria-label="Expand sidebar"
-            title="Expand sidebar"
+            aria-label={labels.expandSidebar}
+            title={labels.expandSidebar}
             className="p-2 rounded-full text-[#5A6375] dark:text-[#9AA0A6] hover:bg-black/5 dark:hover:bg-white/[0.08] hover:text-[#1A1D26] dark:hover:text-white transition-colors"
           >
             <PanelLeft className="w-4 h-4" />
@@ -334,7 +334,7 @@ export function Sidebar({
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                aria-label="Clear search"
+                aria-label={labels.clearSearch}
                 className="absolute end-2.5 top-2 text-[#6B7280] hover:text-[#1A1D26] dark:hover:text-white"
               >
                 <X className="w-3.5 h-3.5" />
@@ -365,7 +365,7 @@ export function Sidebar({
             }`}
           >
             <SquarePen className="w-4 h-4 shrink-0" />
-            {!collapsed && <span className="truncate">New chat</span>}
+            {!collapsed && <span className="truncate">{labels.newChat}</span>}
           </button>
 
           {primaryItems.map((item) => {
@@ -400,13 +400,13 @@ export function Sidebar({
               onOpenSettings();
               onCloseMobile();
             }}
-            title={collapsed ? 'Customise' : undefined}
+            title={collapsed ? labels.customise : undefined}
             className={`w-full flex items-center ${
               collapsed ? 'justify-center px-2' : 'px-3'
             } gap-3 py-2 rounded-full text-[13.5px] text-[#374151] dark:text-[#E2E4E9] hover:bg-[#E8EAED] dark:hover:bg-[#1E1F21] transition-colors duration-150`}
           >
             <Hexagon className="w-4 h-4 shrink-0" />
-            {!collapsed && <span className="truncate">Customise</span>}
+            {!collapsed && <span className="truncate">{labels.customise}</span>}
           </button>
 
           {!collapsed && (
@@ -417,7 +417,7 @@ export function Sidebar({
               className="w-full flex items-center px-3 gap-3 py-2 rounded-full text-[13.5px] text-[#374151] dark:text-[#E2E4E9] hover:bg-[#E8EAED] dark:hover:bg-[#1E1F21] transition-colors duration-150"
             >
               <MoreHorizontal className="w-4 h-4 shrink-0" />
-              <span className="truncate">{moreOpen ? 'Less' : 'More'}</span>
+              <span className="truncate">{moreOpen ? labels.less : labels.more}</span>
             </button>
           )}
 
@@ -453,7 +453,7 @@ export function Sidebar({
         {!collapsed && (
           <div className="space-y-1">
             <div className="px-3 text-[11.5px] font-medium text-[#6B7280] dark:text-[#8E939C]">
-              Quick Tools
+              {labels.quickTools}
             </div>
             <button
               type="button"
@@ -478,13 +478,13 @@ export function Sidebar({
           <div className="space-y-1">
             <div className="flex items-center justify-between px-3">
               <span className="text-[11.5px] font-medium text-[#6B7280] dark:text-[#8E939C]">
-                {filterPinnedOnly ? 'Pinned' : 'All'}
+                {filterPinnedOnly ? labels.pinnedChats : labels.allChats}
               </span>
               <button
                 type="button"
                 onClick={() => setFilterPinnedOnly((v) => !v)}
-                title={filterPinnedOnly ? 'Show all chats' : 'Show pinned chats only'}
-                aria-label={filterPinnedOnly ? 'Show all chats' : 'Filter pinned chats'}
+                title={filterPinnedOnly ? labels.showAllChats : labels.showPinnedChats}
+                aria-label={filterPinnedOnly ? labels.showAllChats : labels.showPinnedChats}
                 className={`p-1 rounded transition-colors ${
                   filterPinnedOnly
                     ? 'text-[#3B5CE6] dark:text-[#7BA0FF] bg-[#3B5CE6]/10'
@@ -498,9 +498,9 @@ export function Sidebar({
             {filteredConversations.length === 0 ? (
               <p className="px-3 py-2 text-xs text-[#6B7280] dark:text-[#767A82]">
                 {searchQuery
-                  ? 'No matching chats'
+                  ? labels.noMatchingChats
                   : filterPinnedOnly
-                    ? 'No pinned chats yet'
+                    ? labels.noPinnedChats
                     : labels.noConversations}
               </p>
             ) : (

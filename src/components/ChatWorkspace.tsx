@@ -548,7 +548,7 @@ export function ChatWorkspace({
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
                 >
                   <Paperclip className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
-                  <span>Upload files</span>
+                  <span>{labels.uploadFiles}</span>
                 </button>
                 <button
                   type="button"
@@ -560,7 +560,7 @@ export function ChatWorkspace({
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
                 >
                   <ImageIcon className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
-                  <span>Upload images</span>
+                  <span>{labels.uploadImages}</span>
                 </button>
                 <button
                   type="button"
@@ -570,7 +570,7 @@ export function ChatWorkspace({
                 >
                   <span className="inline-flex items-center gap-3">
                     <MoreHorizontal className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
-                    <span>More tools</span>
+                    <span>{labels.moreTools}</span>
                   </span>
                   <ChevronRight
                     className={`w-4 h-4 text-[#6B7280] dark:text-[#9AA0A6] transition-transform ${
@@ -638,7 +638,7 @@ export function ChatWorkspace({
                 >
                   <span className="inline-flex items-center gap-3">
                     <Search className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
-                    <span>Search web</span>
+                    <span>{labels.webSearch}</span>
                   </span>
                   {useSearch && <Check className="w-3.5 h-3.5 text-[#7BA0FF]" />}
                 </button>
@@ -652,7 +652,7 @@ export function ChatWorkspace({
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
                 >
                   <Layers className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
-                  <span>Presentations</span>
+                  <span>{labels.presentations}</span>
                 </button>
                 <button
                   type="button"
@@ -665,7 +665,7 @@ export function ChatWorkspace({
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
                 >
                   <FileText className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
-                  <span>Create PDF</span>
+                  <span>{labels.createPdf}</span>
                 </button>
                 <button
                   type="button"
@@ -677,7 +677,7 @@ export function ChatWorkspace({
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
                 >
                   <Film className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
-                  <span>Create ad video</span>
+                  <span>{labels.createAdVideo}</span>
                 </button>
                 <button
                   type="button"
@@ -689,7 +689,7 @@ export function ChatWorkspace({
                   className="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-[13.5px] font-normal text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors"
                 >
                   <Terminal className="w-4 h-4 text-[#5A6375] dark:text-[#E2E4E9] shrink-0" />
-                  <span>Python compiler</span>
+                  <span>{labels.pythonCompiler}</span>
                 </button>
               </div>
             </div>
@@ -702,7 +702,7 @@ export function ChatWorkspace({
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={transcribing ? 'Transcribing audio...' : 'Ask LUNA'}
+          placeholder={transcribing ? labels.transcribingAudio : labels.composerPlaceholder}
           rows={1}
           className="flex-1 min-w-0 resize-none bg-transparent text-[15px] leading-6 py-1.5 text-[#1A1D26] dark:text-[#F1F3F5] placeholder:text-[#6B7280] dark:placeholder:text-[#9AA0A6] focus:outline-none max-h-40"
         />
@@ -780,7 +780,7 @@ export function ChatWorkspace({
           </div>
 
           <h1 className="luna-home-reveal-1 font-display text-[30px] sm:text-[38px] font-normal tracking-[-0.02em] text-center mb-8 text-[#1A1D26] dark:text-[#F1F3F5]">
-            Where should we start?
+            {labels.welcomeTitle}
           </h1>
 
           <div className="w-full luna-home-reveal-2">{renderComposer(true)}</div>
@@ -792,14 +792,14 @@ export function ChatWorkspace({
               aria-pressed="true"
               className="px-4 py-1.5 rounded-full bg-[#E5E7EB] dark:bg-[#28292D] border border-[#D1D5DB] dark:border-white/[0.08] text-[13px] font-medium text-[#111827] dark:text-[#F1F3F5] transition-colors"
             >
-              Chat
+              {labels.chatTab}
             </button>
             <button
               type="button"
               onClick={() => onSwitchMode('planning')}
               className="px-3.5 py-1.5 rounded-full text-[13px] font-medium text-[#5A6375] dark:text-[#9AA0A6] hover:text-[#111827] dark:hover:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.05] transition-colors"
             >
-              Task
+              {labels.taskTab}
             </button>
           </div>
         </div>
@@ -901,7 +901,7 @@ export function ChatWorkspace({
                           onClick={() => setEditingId(null)}
                           className="px-3 py-1.5 rounded-[10px] text-xs text-[#666474] dark:text-[#9492A2] hover:bg-black/5 dark:hover:bg-white/5"
                         >
-                          Cancel
+                          {labels.cancel}
                         </button>
                         <button
                           type="button"
@@ -911,7 +911,7 @@ export function ChatWorkspace({
                           }}
                           className="px-3 py-1.5 rounded-[10px] bg-[#7C52DC] dark:bg-[#9670F5] text-white text-xs font-medium hover:opacity-90"
                         >
-                          Save & Resend
+                          {labels.saveAndResend}
                         </button>
                       </div>
                     </div>
@@ -934,7 +934,7 @@ export function ChatWorkspace({
                         isAnswering={true}
                       />
                       <span className="text-xs font-medium text-[#666474] dark:text-[#9492A2]">
-                        Thinking...
+                        {labels.thinking}
                       </span>
                     </div>
                   ) : msg.content.startsWith('Error: ') && !isLastAssistantStreaming ? (
@@ -1051,7 +1051,7 @@ export function ChatWorkspace({
                                     ) : (
                                       <Layers className="w-3.5 h-3.5" />
                                     )}
-                                    <span>Create in Google Slides</span>
+                                    <span>{labels.createInGoogleSlides}</span>
                                   </button>
                                 ) : (
                                   <GoogleSignInButton
@@ -1318,10 +1318,10 @@ export function ChatWorkspace({
                                     >
                                       <span>
                                         {fmt === 'pdf'
-                                          ? 'Export PDF'
+                                          ? labels.exportPdf
                                           : fmt === 'docx'
-                                            ? 'Export Word'
-                                            : 'Export Slides'}
+                                            ? labels.exportWord
+                                            : labels.exportSlides}
                                       </span>
                                     </button>
                                   );

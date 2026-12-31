@@ -1418,19 +1418,19 @@ export default function App() {
 
   const modeTitleMap: Record<WorkspaceMode, string> = {
     chat: labels.aiChat,
-    arena: 'Arena & Leaderboard',
-    models: 'Model Directory',
-    images: 'Image Studio',
-    data: 'Data Analysis',
-    api: 'API & Docs',
+    arena: labels.arenaTitle,
+    models: labels.modelsTitle,
+    images: labels.imagesTitle,
+    data: labels.dataAnalysisTitle,
+    api: labels.apiDocsTitle,
     research: labels.deepResearch,
     planning: labels.planningMode,
     humanizer: labels.textHumanizer,
     python: labels.pythonCompiler,
     documents: labels.documentStudio,
     presentations: labels.presentationStudio,
-    science: 'Science Quizzes',
-    quran: 'Quran & Hadith',
+    science: labels.scienceQuizzesTitle,
+    quran: labels.quranHadithTitle,
     files: labels.fileAnalysis,
     promo: labels.promoStudio,
   };
@@ -1525,7 +1525,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open menu"
+              aria-label={labels.openMenu}
               className="lg:hidden p-2 rounded-full text-[#5A6375] dark:text-[#C5C8CE] hover:bg-black/5 dark:hover:bg-white/10 transition-colors duration-150"
             >
               <Menu className="w-4 h-4" />
@@ -1538,8 +1538,8 @@ export default function App() {
                   onClick={() => setMode('chat')}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium text-[#666474] dark:text-[#9492A2] hover:text-[#14131A] dark:hover:text-[#F2F2F6] hover:bg-[#F1F0F6] dark:hover:bg-[#18181D] transition-colors duration-150 shrink-0"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Chat</span>
+                  <ArrowLeft className="w-3.5 h-3.5 rtl:rotate-180" />
+                  <span>{labels.backToChat}</span>
                 </button>
                 <span className="text-[#E6E5EE] dark:text-[#2A2A34]">/</span>
                 <span className="font-display text-[13px] font-medium truncate text-[#14131A] dark:text-[#F2F2F6]">
@@ -1562,8 +1562,8 @@ export default function App() {
                   type="button"
                   onClick={() => setExportMenuOpen((o) => !o)}
                   aria-expanded={exportMenuOpen}
-                  aria-label="Export conversation"
-                  title="Export conversation"
+                  aria-label={labels.exportConversation}
+                  title={labels.exportConversation}
                   className="p-2 rounded-full text-[#5A6375] dark:text-[#C5C8CE] hover:text-[#1A1D26] dark:hover:text-white hover:bg-black/5 dark:hover:bg-white/10 transition-colors duration-150"
                 >
                   <Download className="w-4 h-4" />
@@ -1579,7 +1579,7 @@ export default function App() {
                       }}
                       className="w-full text-start px-3 py-1.5 rounded-lg text-xs font-medium text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.06]"
                     >
-                      Export Markdown (.md)
+                      {labels.exportMarkdown}
                     </button>
                     <button
                       type="button"
@@ -1589,7 +1589,7 @@ export default function App() {
                       }}
                       className="w-full text-start px-3 py-1.5 rounded-lg text-xs font-medium text-[#1A1D26] dark:text-[#F1F3F5] hover:bg-black/5 dark:hover:bg-white/[0.06]"
                     >
-                      Export JSON (.json)
+                      {labels.exportJson}
                     </button>
                   </div>
                 )}
@@ -1604,7 +1604,7 @@ export default function App() {
                   className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#F1F3F5] hover:bg-[#E4E7EC] dark:bg-[#1B1D22] dark:hover:bg-[#252830] border border-[#DDE3EE] dark:border-white/[0.06] text-[13px] font-medium text-[#1A1D26] dark:text-[#F1F3F5] transition-colors whitespace-nowrap"
                 >
                   <Film className="w-3.5 h-3.5 text-[#5A6375] dark:text-[#D1D5DB]" />
-                  <span>Ad Studio</span>
+                  <span>{labels.adStudio}</span>
                 </button>
                 {userProfile ? (
                   <button
@@ -1613,7 +1613,7 @@ export default function App() {
                     className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#3B5CE6] hover:bg-[#496BF0] text-white text-[13px] font-medium transition-colors whitespace-nowrap"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>Presentations</span>
+                    <span>{labels.presentations}</span>
                   </button>
                 ) : (
                   <button
@@ -1628,8 +1628,8 @@ export default function App() {
                 <button
                   type="button"
                   onClick={cycleTheme}
-                  title="Switch theme"
-                  aria-label="Switch theme"
+                  title={labels.switchTheme}
+                  aria-label={labels.switchTheme}
                   className="inline-flex items-center justify-center w-8 h-8 rounded-full border border-dashed border-[#9AA0A6]/45 dark:border-white/25 text-[#5A6375] dark:text-[#D1D5DB] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
                 >
                   {preferences.theme === 'light' ? (

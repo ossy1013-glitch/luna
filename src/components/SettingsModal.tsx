@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Download, X } from 'lucide-react';
-import { LANGUAGES } from '../i18n/translations';
+import { LANGUAGES, t } from '../i18n/translations';
 import { LUNA_MODELS } from '../lib/models';
 import type { LanguageCode, ThemeMode, UserPreferences, UserProfile } from '../types/luna';
 
@@ -36,6 +36,10 @@ export function SettingsModal({
 
   if (!open) return null;
 
+  // Live-preview the selected language immediately inside the Settings dialog
+  const labels = t(draft.language);
+  const isRtl = draft.language === 'ar';
+
   const handleSave = async () => {
     setSaving(true);
     try {
@@ -47,21 +51,24 @@ export function SettingsModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+    <div
+      dir={isRtl ? 'rtl' : 'ltr'}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+    >
       <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-white dark:bg-[#18181D] p-6 space-y-5 shadow-2xl">
         <div className="flex items-center justify-between pb-3 border-b border-[#E6E5EE] dark:border-[#2A2A34]">
           <div>
             <h2 className="font-display text-lg font-semibold text-[#14131A] dark:text-[#F2F2F6]">
-              Settings & Personalization
+              {labels.settingsTitle}
             </h2>
             <p className="text-xs text-[#666474] dark:text-[#9492A2]">
-              Customize appearance, default AI model, language, and voice preferences.
+              {labels.settingsSubtitle}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close settings"
+            aria-label={labels.closeSettings}
             className="p-1.5 rounded-[10px] text-[#666474] dark:text-[#9492A2] hover:bg-[#F1F0F6] dark:hover:bg-[#202027] transition-colors"
           >
             <X className="w-4 h-4" />
@@ -71,7 +78,7 @@ export function SettingsModal({
         {user && (
           <div>
             <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1.5">
-              Display Name
+              {labels.displayName}
             </label>
             <input
               type="text"
@@ -85,22 +92,22 @@ export function SettingsModal({
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
             <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1.5">
-              Theme
+              {labels.theme}
             </label>
             <select
               value={draft.theme}
               onChange={(e) => setDraft({ ...draft, theme: e.target.value as ThemeMode })}
               className="w-full px-3 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#121215] text-sm"
             >
-              <option value="system">System Preference</option>
-              <option value="dark">Dark Mode (Charcoal)</option>
-              <option value="light">Light Mode</option>
+              <option value="system">{labels.themeSystem}</option>
+              <option value="dark">{labels.themeDark}</option>
+              <option value="light">{labels.themeLight}</option>
             </select>
           </div>
 
           <div>
             <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1.5">
-              Interface & Response Language
+              {labels.languageLabel}
             </label>
             <select
               value={draft.language}
@@ -117,7 +124,7 @@ export function SettingsModal({
 
           <div>
             <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1.5">
-              Default Model
+              {labels.defaultModel}
             </label>
             <select
               value={draft.defaultModel}
@@ -134,7 +141,7 @@ export function SettingsModal({
 
           <div>
             <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1.5">
-              Response Style
+              {labels.responseStyle}
             </label>
             <select
               value={draft.responseStyle}
@@ -146,16 +153,16 @@ export function SettingsModal({
               }
               className="w-full px-3 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] bg-[#F7F7F9] dark:bg-[#121215] text-sm"
             >
-              <option value="balanced">Balanced</option>
-              <option value="concise">Concise</option>
-              <option value="detailed">Detailed</option>
-              <option value="technical">Technical</option>
+              <option value="balanced">{labels.styleBalanced}</option>
+              <option value="concise">{labels.styleConcise}</option>
+              <option value="detailed">{labels.styleDetailed}</option>
+              <option value="technical">{labels.styleTechnical}</option>
             </select>
           </div>
 
           <div>
             <label className="block text-xs font-medium text-[#666474] dark:text-[#9492A2] mb-1.5">
-              Voice Persona
+              {labels.voicePersona}
             </label>
             <select
               value={draft.voiceName}
@@ -176,7 +183,7 @@ export function SettingsModal({
           </div>
 
           <div className="flex items-center justify-between pt-5">
-            <span className="text-xs font-medium">Workspace Notifications</span>
+            <span className="text-xs font-medium">{labels.notifications}</span>
             <input
               type="checkbox"
               checked={draft.notificationsEnabled}
@@ -194,14 +201,14 @@ export function SettingsModal({
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#E6E5EE] dark:border-[#2A2A34] text-xs font-medium hover:border-[#7C52DC] transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export My Data</span>
+              <span>{labels.exportMyData}</span>
             </button>
             <button
               type="button"
               onClick={onClearLocalConversations}
               className="px-3 py-2 rounded-xl border border-red-500/30 text-red-500 text-xs font-medium hover:bg-red-500/10 transition-colors"
             >
-              Clear Guest History
+              {labels.clearGuestHistory}
             </button>
           </div>
 
@@ -211,7 +218,7 @@ export function SettingsModal({
             disabled={saving}
             className="px-5 py-2 rounded-xl bg-[#7C52DC] hover:bg-[#6B42CB] dark:bg-[#9670F5] dark:hover:bg-[#A483F8] text-white text-xs font-semibold transition-colors disabled:opacity-50"
           >
-            {saving ? 'Saving...' : 'Save Preferences'}
+            {saving ? labels.saving : labels.savePreferences}
           </button>
         </div>
       </div>
