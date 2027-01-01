@@ -27,12 +27,13 @@ import {
 } from './lib/exportHelper';
 import { DEEPARENA_APP_URL } from './lib/pptCodeBuilder';
 import { SLIDESPEAK_APP_URL } from './lib/slidespeak';
-import { t } from './i18n/translations';
+import { LANGUAGES, t } from './i18n/translations';
 import { Sidebar } from './components/Sidebar';
 import { ChatWorkspace, type ChatOutputTarget } from './components/ChatWorkspace';
 import { AuthModal } from './components/AuthModal';
 import { SettingsModal } from './components/SettingsModal';
 import { VoiceAssistantModal } from './components/VoiceAssistantModal';
+import { BirthdayOverlay } from './components/BirthdayOverlay';
 import { AppShellSkeleton, WorkspaceSkeleton } from './components/WorkspaceSkeleton';
 import type {
   ChatAttachment,
@@ -168,15 +169,44 @@ function buildInitialThemeTitle(text: string, attachments: ChatAttachment[]): st
   return 'New Conversation';
 }
 
+const SUPPORTED_LANG_CODES = new Set<string>(LANGUAGES.map((l) => l.code));
+
+function getLanguageFromUrl(): LanguageCode | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const qLang = params.get('lang')?.trim().toLowerCase();
+    if (qLang && SUPPORTED_LANG_CODES.has(qLang)) {
+      return qLang as LanguageCode;
+    }
+    const pathMatch = window.location.pathname.match(/^\/([a-z]{2})\/?$/i);
+    if (pathMatch) {
+      const pLang = pathMatch[1].toLowerCase();
+      if (SUPPORTED_LANG_CODES.has(pLang)) {
+        return pLang as LanguageCode;
+      }
+    }
+  } catch {
+    // ignore URL parsing errors
+  }
+  return null;
+}
+
 export default function App() {
+  const urlLangRef = useRef<LanguageCode | null>(getLanguageFromUrl());
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
 
   const [preferences, setPreferences] = useState<UserPreferences>(() => {
     const savedTheme = (localStorage.getItem('luna_theme') as ThemeMode) || 'dark';
-    const savedLang = (localStorage.getItem('luna_language') as LanguageCode) || 'en';
-    return { ...DEFAULT_PREFERENCES, theme: savedTheme, language: savedLang };
+    const rawSaved = localStorage.getItem('luna_language');
+    const savedLang: LanguageCode =
+      rawSaved && SUPPORTED_LANG_CODES.has(rawSaved) ? (rawSaved as LanguageCode) : 'en';
+    const initialLang = urlLangRef.current || savedLang;
+    if (urlLangRef.current) {
+      localStorage.setItem('luna_language', initialLang);
+    }
+    return { ...DEFAULT_PREFERENCES, theme: savedTheme, language: initialLang };
   });
 
   const [selectedModel, setSelectedModel] = useState<string>(
@@ -261,7 +291,10 @@ export default function App() {
           const profile = await ensureUserProfile(user);
           setUserProfile(profile);
           if (profile.preferences) {
-            setPreferences(profile.preferences);
+            const urlLang = urlLangRef.current;
+            setPreferences(
+              urlLang ? { ...profile.preferences, language: urlLang } : profile.preferences,
+            );
             if (profile.preferences.defaultModel) {
               setSelectedModel(profile.preferences.defaultModel);
             }
@@ -1851,6 +1884,8 @@ export default function App() {
           }
         }}
       />
+
+      <BirthdayOverlay />
     </div>
   );
 }
